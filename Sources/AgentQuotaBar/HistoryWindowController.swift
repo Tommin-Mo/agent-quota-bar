@@ -654,6 +654,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         let name = label(style.shortName, size: nameSize, weight: .semibold)
         name.font = Theme.providerFont(size: nameSize, weight: .semibold)
         name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
+        name.textStroke = Theme.design == .original ? -2.5 : 0
         let names = column([name], spacing: 3)
         let values = Self.consumptionLines(entry)
         let figures = column(values.enumerated().map { index, value in

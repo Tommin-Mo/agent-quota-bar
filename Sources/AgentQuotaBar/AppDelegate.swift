@@ -1183,6 +1183,9 @@ final class ThemedLabel: NSTextField {
     var tracking: CGFloat = 0 {
         didSet { applyTracking() }
     }
+    var textStroke: CGFloat = 0 {
+        didSet { applyTracking() }
+    }
     private var applyingTracking = false
 
     override var alignment: NSTextAlignment {
@@ -1204,7 +1207,7 @@ final class ThemedLabel: NSTextField {
         guard !applyingTracking else { return }
         applyingTracking = true
         defer { applyingTracking = false }
-        guard tracking != 0 else {
+        guard tracking != 0 || textStroke != 0 else {
             if !attributedStringValue.string.isEmpty, attributedStringValue.length > 0 {
                 let plain = NSMutableAttributedString(string: stringValue)
                 if let font { plain.addAttribute(.font, value: font, range: NSRange(location: 0, length: plain.length)) }
@@ -1217,7 +1220,8 @@ final class ThemedLabel: NSTextField {
         paragraph.alignment = alignment
         paragraph.lineBreakMode = lineBreakMode
         if let font { value.addAttribute(.font, value: font, range: NSRange(location: 0, length: value.length)) }
-        value.addAttribute(.kern, value: tracking, range: NSRange(location: 0, length: value.length))
+        if tracking != 0 { value.addAttribute(.kern, value: tracking, range: NSRange(location: 0, length: value.length)) }
+        if textStroke != 0 { value.addAttribute(.strokeWidth, value: textStroke, range: NSRange(location: 0, length: value.length)) }
         value.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: value.length))
         attributedStringValue = value
     }

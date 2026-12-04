@@ -88,7 +88,7 @@ enum Theme {
     static var providerNameSize: CGFloat {
         switch design {
         case .claude: return 17
-        case .original: return 17
+        case .original: return 18
         case .glass: return 16
         }
     }

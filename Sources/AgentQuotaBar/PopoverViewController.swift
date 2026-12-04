@@ -947,6 +947,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         let name = label(style.shortName, size: nameSize, weight: .semibold)
         name.font = Theme.providerFont(size: nameSize, weight: .semibold)
         name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
+        name.textStroke = Theme.design == .original ? -2.5 : 0
         let statusDot = StatusDotView()
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.widthAnchor.constraint(equalToConstant: 6).isActive = true

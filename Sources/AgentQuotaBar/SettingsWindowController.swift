@@ -859,6 +859,7 @@ final class SettingsWindowController: NSWindowController {
         let name = label(style.shortName, size: nameSize, weight: .semibold)
         name.font = Theme.providerFont(size: nameSize, weight: .semibold)
         name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
+        name.textStroke = Theme.design == .original ? -2.5 : 0
         let detail = label(subtitle, size: 10, color: Theme.tertiary)
         let title = NSStackView(views: [name, detail])
         title.orientation = .vertical
@@ -1674,6 +1675,7 @@ final class SettingsWindowController: NSWindowController {
         let name = label(style.shortName, size: nameSize, weight: .semibold)
         name.font = Theme.providerFont(size: nameSize, weight: .semibold)
         name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
+        name.textStroke = Theme.design == .original ? -2.5 : 0
 
         let dot = ThemedSurfaceView()
         dot.wantsLayer = true
