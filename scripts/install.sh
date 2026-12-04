@@ -135,5 +135,8 @@ fi
 
 python3 "$ROOT/scripts/update_history.py" after "$AUDIT" "$DATA_DIR/history.json"
 
+# 构建目录里的 .app 只需用于安装；留在 dist 会被 Finder/Spotlight 当成第二份应用。
+rm -rf "$ROOT/dist/AgentQuotaBar.app"
+
 echo "==> done. 后台签到 / 用量采样 LaunchAgent 会在 App 首次启动时自动安装。"
 echo "    卸载：$ROOT/scripts/uninstall.sh [--app] [--purge] [--all] [--dry-run]"
