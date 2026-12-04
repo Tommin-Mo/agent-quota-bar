@@ -28,8 +28,8 @@ macOS 菜单栏小工具：**OpenCode / Codex / WorkBuddy / Trae / DeepSeek / �
 
 - 每个百分比窗口都有进度条（包括只有一条额度的 Codex）；余额/积分行不画进度条。
 - 重置时间：24 小时内精确到分钟（`3 小时 50 分钟后重置`），超过 24 小时只显示到小时（`3 天 5 小时后重置`），避免过长。
-- Trae / WorkBuddy / 豆包的签到状态直接放在各自行里：已签显示「✓ 今日已签」，未签显示「签到」入口。
-- **历史不跟随隐藏开关**：在面板里隐藏 Codex 只影响菜单栏/面板，历史窗口仍保留 Codex 的历史记录和 5 小时重置次数，避免数据看起来“消失”。
+- Trae / WorkBuddy 的签到状态直接放在各自行里：已签显示「✓ 今日已签」，未签显示「签到」入口。豆包只监控额度，不参与签到。
+- **历史不跟随隐藏开关**：在面板里隐藏 Codex 只影响菜单栏/面板，历史窗口仍保留 Codex 的历史用量，避免数据看起来“消失”。
 - 百分比服务按窗口显示 `5 小时消耗 1%`、`本周消耗 9%`、`本月消耗 70%`，不把不同窗口相加。
 - Trae / WorkBuddy 显示累计消费基线差：`今日 -100`；DeepSeek 按余额下降累计 `今日 -¥0.42`，没有变化就隐藏，不显示 `—` 或 `≈`。
 - 主数值和进度条统一使用青色；低于警戒/危险阈值才变橙/红，签到成功也是同一青色，避免多种绿。
@@ -44,12 +44,12 @@ macOS 菜单栏小工具：**OpenCode / Codex / WorkBuddy / Trae / DeepSeek / �
 | OpenCode | Zen 余额（$）或 Go 的 5h/周/月 | Console Cookie（可 opt-in 从 Chrome 导入），或 Go API Key | 二选一 |
 | Trae | 剩余积分 + 已用 / 总量 | 本机登录态 → `/trae/api/v2/pay/ide_user_ent_usage` | 否 |
 | WorkBuddy | 剩余积分 + 连续签到天数 | 本机 WorkBuddy 安全存储自动解封 → 官方 billing 接口 | 否 |
-| 豆包 | 可用额度 + 每日签到（仅个人账号） | 豆包 Cookie（推荐）或客户端侧栏文字识别 | Cookie；OCR 兜底需屏幕录制权限 |
+| 豆包 | 可用额度 | 豆包 Cookie（推荐）或客户端侧栏文字识别 | Cookie；OCR 兜底需屏幕录制权限 |
 | 本地 Agent | 周期额度、积分或余额 | Agent 导出的 JSON 文件 | 在接入目录放入数据源 |
 
-豆包分为「可用额度」和活动页的「累计获得额度」，App 现在走订阅额度接口的 `quota_balance/detail`，显示真正的**可用额度**（套餐 + 赠送），不再拿累计获得值冒充余额。设置 → 服务与账户 → 豆包 → 配置，粘贴 `doubao.com` 的 Cookie 后即可查询并自动签到；Cookie 保存在本机 0600 配置中，不写日志。
+豆包分为「可用额度」和活动页的「累计获得额度」，App 现在走订阅额度接口的 `quota_balance/detail`，显示真正的**可用额度**（套餐 + 赠送），不再拿累计获得值冒充余额。设置 → 服务与账户 → 豆包 → 配置，粘贴 `doubao.com` 的 Cookie 后即可查询可用额度；Cookie 保存在本机 0600 配置中，不写日志。
 
-**只有个人豆包账号有每日签到。豆包工作 / 飞书企业账号的 Cookie 会带 `feishu_dpop_keypair` / `has_biz_token`，服务端返回 `710010702`，这是没有签到活动，不是登录失效；App 会显示「豆包 未开放」，不会反复重试。** 未配置 Cookie 时仍可用客户端侧栏 OCR 读取可用额度作为兜底。
+**豆包签到已从产品中移除。** App 不再请求签到接口，也不会根据 Cookie 名称猜测账号类型；未配置 Cookie 时仍可用客户端侧栏 OCR 读取可用额度作为兜底。
 
 ### 豆包 Cookie
 
@@ -66,7 +66,7 @@ macOS 菜单栏小工具：**OpenCode / Codex / WorkBuddy / Trae / DeepSeek / �
 }
 ```
 
-也可以从设置 → 服务与账户 → 豆包 → 配置粘贴 Cookie。Cookie 只用于豆包额度/签到接口，按 0600 保存，不打印到日志。
+也可以从设置 → 服务与账户 → 豆包 → 配置粘贴 Cookie。Cookie 只用于豆包额度接口，按 0600 保存，不打印到日志。
 
 ### 接入其他 Agent
 
@@ -226,7 +226,7 @@ OpenCode 的 Zen 余额同理：内置浏览器登录后自动抓 `__Host-consol
 
 侧栏按任务分为四组，打开设置默认进入菜单栏。
 
-- **显示**在菜单栏页集中提供切换方式、图标大小、主额度周期和界面外观。
+- **显示**在菜单栏页集中提供切换方式、图标大小和界面外观；额度周期由系统选择当前最紧张的窗口，面板和菜单栏共用。
 - **提醒**包括低额度通知和额度颜色，通知线与面板警戒色独立设置。
 - **服务**包括服务与账户、本机接入。可调整服务顺序、可见性和配置账户。
 - **应用**包括运行与连接、自动签到。
@@ -352,7 +352,7 @@ ln -s "$PWD/scripts/agent-quota.swiftbar.js" \
 
 ## 每日签到
 
-Trae、WorkBuddy 与配置了 Cookie 的个人豆包每天自动签到，默认 09:00。豆包签到走 **HTTPS 接口**，不打开浏览器、不控制鼠标；工作/企业账号会被识别为「未开放」，不会当成失败每 30 分钟重试。面板右上角有一个**一键签到**按钮，同时签 Trae、WorkBuddy 和豆包；完成后按钮自动隐藏。菜单栏右键的「一键签到 Trae / WorkBuddy / 豆包」也会在完成后隐藏。
+Trae、WorkBuddy 每天自动签到，默认 09:00。面板右上角有一个**一键签到**按钮，同时签 Trae、WorkBuddy；完成后按钮自动隐藏。菜单栏右键的「一键签到 Trae / WorkBuddy」也会在完成后隐藏。豆包只监控可用额度。
 
 - Trae：`/trae/api/v2/ug/checkin_credits/status` + `/claim`；`x-device-id` 从本机 `storage.json` 的 `iCubeAuthInfo://icube-dc:<deviceId>` 读取，不能用自造设备号（否则返回 9074）
 - WorkBuddy：`/v2/billing/meter/checkin-activity-status` + `/daily-checkin`
@@ -362,7 +362,7 @@ Trae、WorkBuddy 与配置了 Cookie 的个人豆包每天自动签到，默认 
 
 | Label | 触发方式 | 作用 | 日志 |
 | --- | --- | --- | --- |
-| `com.agentquota.checkin` | 每小时整点检查，到设定时间且当天未签才真正请求 | 后台签 Trae / WorkBuddy / 豆包（配置 Cookie 时） | `~/.config/agent-quota/checkin.log` |
+| `com.agentquota.checkin` | 每小时整点检查，到设定时间且当天未签才真正请求 | 后台签 Trae / WorkBuddy | `~/.config/agent-quota/checkin.log` |
 | `com.agentquota.usage` | 每 300 秒 + 登录时（App 运行时跳过；App 内 DeepSeek 每 60 秒、Trae/WorkBuddy 跟随整包刷新） | 采样 DeepSeek / Trae / WorkBuddy 的余额或累计消费 | `~/.config/agent-quota/usage.log` |
 
 - plist：`~/Library/LaunchAgents/com.agentquota.checkin.plist`、`~/Library/LaunchAgents/com.agentquota.usage.plist`；

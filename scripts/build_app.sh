@@ -5,14 +5,18 @@ set -euo pipefail
 # Info.plist 的 CFBundleShortVersionString / CFBundleVersion 由这两个变量生成。
 # 注意：设置窗口左上角的 "v0.4" 仍是 Swift 源码里的静态文案
 # （SettingsWindowController.swift），不归本脚本管，发版时需同步。
-VERSION="0.9.2"
-BUILD="35"
+VERSION="0.9.3"
+BUILD="36"
 
 BUNDLE_ID="com.tommin.agentquotabar"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 APP="$DIST/AgentQuotaBar.app"
+# Keep build output out of Spotlight/Launchpad so the installed app does not
+# appear as a second copy in Finder search results.
+mkdir -p "$DIST"
+touch "$DIST/.metadata_never_index"
 RES_SRC="$ROOT/Resources"
 
 fail() {

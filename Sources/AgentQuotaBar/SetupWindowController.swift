@@ -113,6 +113,8 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private func header() -> NSView {
         let badge = ProviderMarkView(provider: providerID, size: 36)
         let title = label(style.shortName, size: 24, weight: .bold)
+        title.font = Theme.providerFont(size: 24, weight: .bold)
+        title.themeFont = { Theme.providerFont(size: 24, weight: .bold) }
         let subtitle = label(headerSubtitle(), size: 11, color: Theme.secondary)
         let info = NSStackView(views: [title, subtitle])
         info.orientation = .vertical

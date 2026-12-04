@@ -273,7 +273,6 @@ final class SettingsWindowController: NSWindowController {
     private let warningSlider = QuotaTextField()
     private let dangerSlider = QuotaTextField()
     private let notifySwitch = AccentSwitch()
-    private let notifyPercentField = QuotaTextField()
     private let notifyStatusLabel = ThemedLabel(labelWithString: "")
     private let permissionMark = StatusMarkView()
     private let testNotifyButton = NSButton(title: "测试", target: nil, action: nil)
@@ -465,8 +464,8 @@ final class SettingsWindowController: NSWindowController {
         let alerts = makeAlertsPage()
         let services = makeServicesPage()
         let general = makeGeneralPage()
-        let groups = [composePage([menu[0], menu[1], general[2]])] + alerts
-            + [composePage([services[0], menu[2]]), services[1], composePage(Array(general.prefix(2)))]
+        let groups = [composePage([menu[0], general[2]])] + alerts
+            + [composePage([services[0], menu[1]]), services[1], composePage(Array(general.prefix(2)))]
         pageViews = zip(Self.destinations, groups).map { destination, group in
             composePage([pageHeader(destination.0), group])
         }
@@ -841,8 +840,6 @@ final class SettingsWindowController: NSWindowController {
             checkinProviderRow("trae", subtitle: "每日 +100 积分"),
             separator(),
             checkinProviderRow("workbuddy", subtitle: streak > 0 ? "连续 \(streak) 天 · 每日 +100" : "连续签到有额外奖励"),
-            separator(),
-            checkinProviderRow("doubao", subtitle: "个人账号每日签到；工作/企业账号无签到"),
         ])
 
         return composePage([
@@ -858,7 +855,10 @@ final class SettingsWindowController: NSWindowController {
     private func checkinProviderRow(_ id: String, subtitle: String) -> NSView {
         let style = ProviderStyles.style(for: id)
         let avatar = ProviderMarkView(provider: id, size: 22)
-        let name = label(style.shortName, size: 12, weight: .medium)
+        let nameSize: CGFloat = Theme.design == .original ? 14 : 12
+        let name = label(style.shortName, size: nameSize, weight: .semibold)
+        name.font = Theme.providerFont(size: nameSize, weight: .semibold)
+        name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
         let detail = label(subtitle, size: 10, color: Theme.tertiary)
         let title = NSStackView(views: [name, detail])
         title.orientation = .vertical
@@ -985,15 +985,9 @@ final class SettingsWindowController: NSWindowController {
         let order = settingSection("服务顺序", symbol: "arrow.up.arrow.down", rows: [
             controlRow("额度页排序", moves, caption: "也可在额度面板上下拖动服务行调整。"), separator(), controlRow("默认顺序", resetOrder, caption: nil)
         ])
-        windowRows.orientation = .vertical
-        windowRows.alignment = .leading
-        let periods = settingSection("主额度周期", symbol: "clock", rows: [windowRows])
-        periods.isHidden = true
-        windowSection = periods
-        return [mode, periods, order]
+        return [mode, order]
     }
 
-    private let windowRows = NSStackView()
     private let orderSelector = SettingsPopUpButton()
     private let earlier = NSButton()
     private let later = NSButton()
@@ -1029,91 +1023,6 @@ final class SettingsWindowController: NSWindowController {
         order.swapAt(index, next)
         guard persist(["providerOrder": order]) else { return }
         reloadOrder(selected: id)
-        NotificationCenter.default.post(name: .quotaSettingsChanged, object: nil)
-    }
-
-    private var windowOptions: [String: [String]] = [:]
-    private var windowOptionOrder: [String] = []
-    private weak var windowSection: NSView?
-
-    private let periodAgentPicker = SettingsPopUpButton()
-    private let periodValuePicker = SettingsPopUpButton()
-
-    @objc private func populatePeriodValues() {
-        guard let id = periodAgentPicker.selectedItem?.representedObject as? String else { return }
-        periodValuePicker.removeAllItems()
-        periodValuePicker.addItems(withTitles: ["自动"] + (windowOptions[id] ?? []))
-        let preferred = service.config.string("panelWindow." + id)
-        if periodValuePicker.itemTitles.contains(preferred) { periodValuePicker.selectItem(withTitle: preferred) }
-    }
-
-    @objc private func savePickedPeriod() {
-        guard let id = periodAgentPicker.selectedItem?.representedObject as? String else { return }
-        let value = periodValuePicker.indexOfSelectedItem > 0 ? periodValuePicker.titleOfSelectedItem ?? "" : ""
-        if persist(["panelWindow." + id: value]) {
-            NotificationCenter.default.post(name: .quotaSettingsChanged, object: nil)
-        } else { populatePeriodValues() }
-    }
-
-    private func updateWindowPreferences(_ snapshot: QuotaSnapshot?) {
-        guard let snapshot else { return }
-        var options: [String: [String]] = [:]
-        for provider in snapshot.providers where provider.status != "disabled" && service.config.bool("providers." + provider.id + ".enabled", default: true) && !service.config.stringArray("hiddenProviders").contains(provider.id) {
-            let labels = provider.metrics.filter { $0.kind == "percent" && $0.remainingPercent != nil }.map(\.label)
-            if provider.hasExpandableWindows, labels.count > 1 { options[provider.id] = labels }
-        }
-        let order = editingOrder.filter { options[$0] != nil }
-        guard options != windowOptions || order != windowOptionOrder else { return }
-        windowOptions = options
-        windowOptionOrder = order
-        windowRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        windowSection?.isHidden = options.isEmpty
-        if order.count > 2 || options.values.contains(where: { $0.count > 3 || $0.contains(where: { $0.count > 6 }) }) {
-            let previous = periodAgentPicker.selectedItem?.representedObject as? String
-            periodAgentPicker.removeAllItems()
-            for id in order {
-                periodAgentPicker.addItem(withTitle: ProviderStyles.style(for: id).shortName)
-                periodAgentPicker.lastItem?.representedObject = id
-            }
-            if let previous, let index = order.firstIndex(of: previous) { periodAgentPicker.selectItem(at: index) }
-            periodAgentPicker.target = self
-            periodAgentPicker.action = #selector(populatePeriodValues)
-            periodAgentPicker.setAccessibilityLabel("选择周期所属服务")
-            periodValuePicker.target = self
-            periodValuePicker.action = #selector(savePickedPeriod)
-            periodValuePicker.setAccessibilityLabel("主额度周期")
-            populatePeriodValues()
-            let row = NSStackView(views: [periodAgentPicker, NSView(), periodValuePicker])
-            row.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
-            windowRows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: windowRows.widthAnchor).isActive = true
-            return
-        }
-        for id in order {
-            guard let labels = options[id] else { continue }
-            let choices = ["自动"] + labels
-            let menu = PeriodSegments(labels: choices, trackingMode: .selectOne, target: self, action: #selector(windowPreferenceChanged(_:)))
-            menu.controlSize = .large
-            menu.font = .systemFont(ofSize: 14, weight: .medium)
-            menu.selectedSegmentBezelColor = Theme.segmentTint
-            menu.identifier = NSUserInterfaceItemIdentifier(id)
-            menu.selectedSegment = choices.firstIndex(of: service.config.string("panelWindow." + id)) ?? 0
-            menu.segmentDistribution = .fillEqually
-            menu.widthAnchor.constraint(equalToConstant: Self.pickerWidth).isActive = true
-            menu.setAccessibilityLabel(ProviderStyles.style(for: id).shortName + " 主额度周期")
-            let row = controlRow(ProviderStyles.style(for: id).shortName, menu, caption: nil)
-            windowRows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: windowRows.widthAnchor).isActive = true
-        }
-    }
-
-    @objc private func windowPreferenceChanged(_ sender: NSSegmentedControl) {
-        guard let id = sender.identifier?.rawValue, sender.selectedSegment >= 0, let title = sender.label(forSegment: sender.selectedSegment) else { return }
-        guard persist(["panelWindow." + id: sender.selectedSegment == 0 ? "" : title]) else {
-            sender.selectedSegment = (0..<sender.segmentCount).first { sender.label(forSegment: $0) == service.config.string("panelWindow." + id) } ?? 0
-            return
-        }
-        (sender as? PeriodSegments)?.moveSelection()
         NotificationCenter.default.post(name: .quotaSettingsChanged, object: nil)
     }
 
@@ -1301,7 +1210,7 @@ final class SettingsWindowController: NSWindowController {
             colorWells.append(well)
         }
 
-        for (name, field) in [("警戒阈值", warningSlider), ("危险阈值", dangerSlider), ("通知阈值", notifyPercentField)] {
+        for (name, field) in [("警戒阈值", warningSlider), ("危险阈值", dangerSlider)] {
             field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
             field.alignment = .center
             field.setAccessibilityLabel(name + "（%）")
@@ -1407,13 +1316,11 @@ final class SettingsWindowController: NSWindowController {
         thresholdError.textColor = Theme.danger
         thresholdError.isHidden = true
         let delivery = settingSection("通知", symbol: "bell", rows: [
-            controlRow("低额度通知", notifyControl, caption: nil),
+            controlRow("低额度通知", notifyControl, caption: "低额度提醒使用「额度颜色」的警戒阈值，不再单独维护第三个百分比。"),
             separator(),
             controlRow("通知权限", permissionRow, caption: "共享屏幕或开启专注模式时，横幅可能只送达通知中心。")
         ])
         let notifyRows: [NSView] = [
-            controlRow("提醒阈值（剩余 ≤ %）", notifyPercentField, caption: "与「额度颜色」的警戒/危险阈值独立；默认 20%。"),
-            separator(),
             controlRow("Trae 积分", thresholdField("trae", fallback: 200), caption: nil),
             separator(),
             controlRow("WorkBuddy 积分", thresholdField("workbuddy", fallback: 500), caption: nil),
@@ -1513,7 +1420,6 @@ final class SettingsWindowController: NSWindowController {
     private func reloadPercentFields() {
         warningSlider.stringValue = NSNumber(value: QuotaStyle.warningPercent).stringValue
         dangerSlider.stringValue = NSNumber(value: QuotaStyle.dangerPercent).stringValue
-        notifyPercentField.stringValue = NSNumber(value: QuotaStyle.percent(min(100, max(0, service.config.double("notifications.percent", default: 20))))).stringValue
         warningScale.doubleValue = QuotaStyle.warningPercent
         dangerScale.maxValue = QuotaStyle.warningPercent - 1
         dangerScale.isEnabled = dangerScale.maxValue > dangerScale.minValue
@@ -1522,9 +1428,8 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func percentChanged(_ field: NSTextField) {
         let warning = field === warningSlider
-        let notification = field === notifyPercentField
-        let lower: Double = notification ? 0 : warning ? 2 : 1
-        let upper: Double = notification ? 100 : warning ? 99 : QuotaStyle.warningPercent - 1
+        let lower: Double = warning ? 2 : 1
+        let upper: Double = warning ? 99 : QuotaStyle.warningPercent - 1
         guard let input = Double(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), (lower...upper).contains(input) else {
             reloadPercentFields()
             let message = "请输入 " + lower.formatted() + "–" + upper.formatted() + "%，已保留原值"
@@ -1535,8 +1440,7 @@ final class SettingsWindowController: NSWindowController {
         }
         let value = QuotaStyle.percent(input)
         field.setAccessibilityHelp(nil)
-        if notification { saveStyle(["notifications.percent": value]) }
-        else if warning { saveStyle(["style.warningPercent": value, "style.dangerPercent": min(QuotaStyle.dangerPercent, QuotaStyle.percent(value - 1))]) }
+        if warning { saveStyle(["style.warningPercent": value, "style.dangerPercent": min(QuotaStyle.dangerPercent, QuotaStyle.percent(value - 1))]) }
         else { saveStyle(["style.dangerPercent": value]) }
         reloadPercentFields()
     }
@@ -1766,7 +1670,10 @@ final class SettingsWindowController: NSWindowController {
     private func providerRow(_ id: String) -> NSView {
         let style = ProviderStyles.style(for: id)
         let avatar = ProviderMarkView(provider: id, size: 24)
-        let name = label(style.shortName, size: 14, weight: .semibold)
+        let nameSize: CGFloat = Theme.design == .original ? 16 : 14
+        let name = label(style.shortName, size: nameSize, weight: .semibold)
+        name.font = Theme.providerFont(size: nameSize, weight: .semibold)
+        name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
 
         let dot = ThemedSurfaceView()
         dot.wantsLayer = true
@@ -2054,7 +1961,6 @@ final class SettingsWindowController: NSWindowController {
 
     func updateProviderStatuses(_ snapshot: QuotaSnapshot?) {
         rebuildServiceList()
-        updateWindowPreferences(snapshot)
         for id in providerOrder {
             guard let views = providerStatusViews[id] else { continue }
             guard let provider = snapshot?.providers.first(where: { $0.id == id }) else {
@@ -2182,6 +2088,9 @@ final class SettingsWindowController: NSWindowController {
 
         // 状态色（成功/警告/危险）在深色外观下也是动态色，重算一次圆点与文字。
         updateProviderStatuses(service.snapshot)
+        // Provider names use a different display face per theme, so reuse of
+        // the old service rows would leave Claude's Songti in glass/original.
+        rebuildServiceList()
         content.needsDisplay = true
     }
 

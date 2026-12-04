@@ -108,7 +108,11 @@ final class HistoryStore {
                 let preferred = preferredWindows[provider.id] ?? ""
                 entry.referenceWindow = [preferred, "本周", provider.primaryMetric?.label ?? ""].first { currentWindows[$0] != nil } ?? currentWindows.keys.sorted().first
             }
-            if let balance, let previous = lastBalance,
+            // Doubao's available quota is a wallet with campaign top-ups and
+            // grants; a balance difference is not consumed quota. Without an
+            // explicit consumed counter it must not become history consumption.
+            let walletDeltaReliable = !(provider.id == "doubao" && provider.consumed == nil)
+            if walletDeltaReliable, let balance, let previous = lastBalance,
                !counterAdvanced || currency?.isEmpty == false {
                 deltas.append((balanceUnit, max(0, previous - balance)))
             }

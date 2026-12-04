@@ -80,7 +80,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             )
         }
 
-        let percentLimit = QuotaStyle.percent(min(100, max(0, config.double("notifications.percent", default: 20))))
+        // 与颜色页的警戒阈值共用同一个数，避免用户维护第三个数。
+        let percentLimit = QuotaStyle.warningPercent
         let subscriptionDays = config.int("notifications.subscriptionDays", default: 3)
         let credentialDays = config.int("notifications.credentialDays", default: 60)
         let accounts = AccountStore(config: config)

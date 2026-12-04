@@ -58,9 +58,18 @@ extension ProviderStatus {
 
     var primaryMetric: QuotaMetric? {
         if id == "trae", let creditMetric { return creditMetric }
-        if id == "codex", let week = metrics.first(where: { $0.label == "本周" && $0.remainingPercent != nil }) { return week }
-        return lowestWindow ?? creditMetric
+        // The panel and menu bar use the smallest quota window (5 hours,
+        // then day/week/month). This is deliberately different from the
+        // "most constrained" metric used by 额度优先.
+        if let smallest = metrics
+            .filter({ $0.kind == "percent" && $0.remainingPercent != nil })
+            .min(by: { UsageHistoryEntry.periodRank($0.label) < UsageHistoryEntry.periodRank($1.label) }) {
+            return smallest
+        }
+        return creditMetric
     }
+
+    var hasExpandableDetails: Bool { hasExpandableWindows }
 
     // 不比较不同单位的裸数值。按剩余与各自警戒线的比值排序，耗尽排首位。
     private func score(_ metric: QuotaMetric) -> Double {

@@ -295,6 +295,33 @@ struct UsageHistoryEntry: Codable, Equatable, Identifiable {
         return [:]
     }
 
+    /// The smallest calendar window is the only one used for daily history:
+    /// five-hour usage must not be added on top of weekly/monthly usage.
+    static func periodRank(_ unit: String) -> Double {
+        let name = unit.replacingOccurrences(of: "周期：", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let number = Double(name.split(separator: " ").first ?? "") ?? 1
+        if name.contains("小时") || name.contains("时") { return number * 3600 }
+        if name.contains("日") { return 86400 * number }
+        if name.contains("周") { return 604800 * number }
+        if name.contains("月") { return 2_592_000 * number }
+        if name.contains("年") { return 31_536_000 * number }
+        return Double.greatestFiniteMagnitude
+    }
+
+    var smallestPeriodName: String? {
+        let totals = recordedDailyTotals
+        let names = totals.keys.compactMap { key -> String? in
+            guard key.hasPrefix("周期：") else { return nil }
+            return String(key.dropFirst("周期：".count))
+        }
+        // If the five-hour window is 0 because it just reset, a positive
+        // weekly reading is still the day's visible spend. Prefer the smallest
+        // window that actually has a positive value; fall back to all-zero.
+        let positive = names.filter { (totals["周期：" + $0] ?? 0) > 0 }
+        return (positive.isEmpty ? names : positive).min { Self.periodRank($0) < Self.periodRank($1) }
+    }
+
     var consumptionPercent: Double? {
         let totals = recordedDailyTotals
         if let unit = balanceUnit {
@@ -303,9 +330,10 @@ struct UsageHistoryEntry: Codable, Equatable, Identifiable {
             return amount / openings.values.reduce(0, +) * 100
         }
         guard balance == nil else { return nil }
-        let periods = totals.keys.filter { $0.hasPrefix("周期：") && !$0.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.sorted()
-        let unit = referenceWindow.map { "周期：" + $0 } ?? (periods.contains("周期：本周") ? "周期：本周" : periods.first)
-        guard let unit, periods.contains(unit) else { return nil }
+        let periods = totals.keys.filter { $0.hasPrefix("周期：") && !$0.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard let name = smallestPeriodName else { return nil }
+        let unit = "周期：" + name
+        guard periods.contains(unit) else { return nil }
         return totals[unit]
     }
 
@@ -488,18 +516,23 @@ extension QuotaSnapshot {
         return first.riskTier == 0 ? "\(urgent.count) 家已耗尽" : "\(urgent.count) 家并列紧张"
     }
 
-    func menuBarItem(for providerID: String) -> MenuBarItem? {
+    func menuBarItem(for providerID: String, useRisk: Bool = false) -> MenuBarItem? {
         guard let provider = provider(withID: providerID) else { return nil }
-        let metric = provider.riskMetric
+        let metric = useRisk ? provider.riskMetric : provider.primaryMetric
         let value = metric?.remainingPercent.map(quotaPercentText)
             ?? metric.map(provider.valueText) ?? ""
+        let description: String
+        if let metric {
+            if metric.remainingPercent != nil {
+                description = "\(metric.label)剩余 \(value)%"
+            } else {
+                description = "\(metric.label) \(value)"
+            }
+        } else {
+            description = provider.connection.title
+        }
         return MenuBarItem(providerID: provider.id, value: value, remaining: metric?.remainingPercent,
-                           severity: provider.cached == true ? .neutral : provider.health, tooltip: summaryTooltip())
-    }
-
-    func summaryTooltip() -> String {
-        providers.filter { $0.status != "disabled" }.map { provider in
-            "\(provider.name) · \(provider.riskDescription)" + (provider.cached == true ? "（缓存）" : "")
-        }.joined(separator: " · ")
+                           severity: provider.cached == true ? .neutral : provider.health,
+                           tooltip: "\(provider.name) · \(description)")
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// 每日自动签到：Trae + WorkBuddy + 豆包（豆包需要 Cookie）。
+/// 每日自动签到：只处理 Trae + WorkBuddy。豆包只做额度监控，不参与签到。
 /// 由 App 启动时和每 15 分钟的定时器触发；同一天成功后不再重复。
 final class CheckinService {
     private let service: QuotaService
@@ -10,6 +10,29 @@ final class CheckinService {
 
     init(service: QuotaService) {
         self.service = service
+        migrateLegacyDoubaoState()
+    }
+
+    /// 豆包签到已移除；清掉旧结果，避免设置页残留“豆包失败/无签到”。
+    private func migrateLegacyDoubaoState() {
+        var changed = false
+        if !config.string("checkin.results.doubao").isEmpty {
+            config.set("checkin.results.doubao", "")
+            changed = true
+        }
+        let summary = config.string("checkin.lastSummary")
+        if summary.contains("豆包") {
+            let parts = summary.components(separatedBy: " · ").filter { !$0.contains("豆包") }
+            config.set("checkin.lastSummary", parts.joined(separator: " · "))
+            changed = true
+        }
+        let detail = config.string("checkin.lastDetail")
+        if detail.contains("豆包") {
+            let parts = detail.components(separatedBy: " · ").filter { !$0.contains("豆包") }
+            config.set("checkin.lastDetail", parts.joined(separator: " · "))
+            changed = true
+        }
+        if changed { try? config.save() }
     }
 
     private var config: ConfigStore { service.config }
@@ -26,13 +49,6 @@ final class CheckinService {
         guard config.string("checkin.lastDate") == Self.todayKey else { return false }
         // 同一天可能先成功、后手动重试失败；失败摘要不能算“已完成”。
         guard !config.string("checkin.lastSummary").contains("失败") else { return false }
-        // 豆包是后接入的：如果今天先签了 Trae/WorkBuddy，再配置 Cookie，
-        // 不能因为 lastDate 已存在就永远跳过豆包。必须看豆包自己的结果。
-        if config.bool("providers.doubao.enabled", default: true),
-           !config.string("providers.doubao.cookie").isEmpty {
-            let result = config.string("checkin.results.doubao")
-            guard result == "ok" || result == "already" || result == "inactive" else { return false }
-        }
         return true
     }
 
@@ -54,13 +70,6 @@ final class CheckinService {
         let summary = rawSummary.contains("\n") || rawSummary.count > 180
             ? "签到失败，请重试"
             : rawSummary
-        if config.bool("providers.doubao.enabled", default: true),
-           config.string("providers.doubao.cookie").isEmpty {
-            if hasCheckedInToday {
-                return (summary.isEmpty ? "Trae / WorkBuddy 已签" : summary) + " · 豆包未配置 Cookie"
-            }
-            return "今日待签到 · 豆包未配置 Cookie"
-        }
         if hasCheckedInToday {
             return summary.isEmpty ? "未返回签到结果" : summary
         }
@@ -72,10 +81,7 @@ final class CheckinService {
 
     var detailText: String {
         guard isAutoEnabled else { return "自动签到已关闭" }
-        if hasCheckedInToday {
-            let doubaoInactive = config.string("checkin.results.doubao") == "inactive"
-            return doubaoInactive ? "个人账号才有签到" : "明天自动继续"
-        }
+        if hasCheckedInToday { return "明天自动继续" }
         return "每日 \(String(format: "%02d:00", scheduledHour)) 自动签到"
     }
 
@@ -109,24 +115,17 @@ final class CheckinService {
             self.running = false
             switch result {
             case .success(let report):
-                var parts = report.results.map { item -> String in
-                    let name = item.provider == "trae" ? "Trae"
-                        : (item.provider == "workbuddy" ? "WorkBuddy" : "豆包")
+                let parts = report.results.map { item -> String in
+                    let name = item.provider == "trae" ? "Trae" : "WorkBuddy"
                     switch item.status {
                     case "ok":
                         let points = item.points.map { " +\(Int($0))" } ?? ""
                         return "\(name)\(points)"
                     case "already":
                         return "\(name) 已签"
-                    case "inactive":
-                        return "\(name) 无签到"
                     default:
                         return "\(name) 失败"
                     }
-                }
-                if self.config.bool("providers.doubao.enabled", default: true),
-                   self.config.string("providers.doubao.cookie").isEmpty {
-                    parts.append("豆包未配置 Cookie")
                 }
                 let summary = parts.joined(separator: " · ")
 
@@ -136,13 +135,13 @@ final class CheckinService {
                 }
                 let results = Dictionary(report.results.map { ($0.provider, $0.status) }, uniquingKeysWith: { _, new in new })
                 let detail = report.results.map { item in
-                    let name = item.provider == "trae" ? "Trae" : (item.provider == "workbuddy" ? "WorkBuddy" : "豆包")
+                    let name = item.provider == "trae" ? "Trae" : "WorkBuddy"
                     return name + "：" + item.message
                 }.joined(separator: " · ")
                 self.config.set("checkin.lastDetail", detail)
                 self.config.set("checkin.results", results)
                 self.config.set("checkin.resultDate", Self.todayKey)
-                let incomplete = report.results.isEmpty || report.results.contains { !["ok", "already", "inactive"].contains($0.status) }
+                let incomplete = report.results.isEmpty || report.results.contains { !["ok", "already"].contains($0.status) }
                 if !incomplete {
                     self.config.set("checkin.lastDate", Self.todayKey)
                 }

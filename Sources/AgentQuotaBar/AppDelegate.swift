@@ -30,9 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastSwitchAt = Date.distantPast
     private var lastMenuBarMode: String?
     private var pendingUsage: (id: String, at: Date, magnitude: Double)?
-    private var frontmostMonitor: FrontmostProviderMonitor!
-    private var lastOpenCodeSession: Date?
-    private let switchCooldown: TimeInterval = 10
+    private let switchCooldown: TimeInterval = 2
     private var didPopoverSnapshot = false
     private var didDebugPopover = false
     private var historyController: HistoryWindowController?
@@ -156,12 +154,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let checkinTimer { RunLoop.main.add(checkinTimer, forMode: .common) }
 
         scheduler = RefreshScheduler(service: service)
-        lastOpenCodeSession = OpenCodeActivity.latestSessionDate()
-        frontmostMonitor = FrontmostProviderMonitor()
-        frontmostMonitor.onChange = { [weak self] provider in
-            self?.frontmostProviderChanged(provider)
-        }
-        frontmostMonitor.start()
         render()
         refreshCheckinUI()
         scheduler.start()
@@ -503,7 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func render() {
         QuotaStyle.apply(service.config)
-        log("render providers=\(service.snapshot?.providers.count ?? -1) refreshing=\(service.isRefreshing) err=\(service.errorMessage ?? "nil")")
+        log("render active=\(activeProviderID ?? "nil") mode=\(service.config.string("menuBarMode", default: "auto")) providers=\(service.snapshot?.providers.count ?? -1) refreshing=\(service.isRefreshing) err=\(service.errorMessage ?? "nil")")
         if let saveError = service.config.lastSaveError {
             log("config save error: \(saveError)")
         }
@@ -522,28 +514,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 自动模式只看 activeProviderID；menuBarProvider 是“固定模式”的遗留值，
             // 不能在 auto 下抢走最近活动服务（之前就是这样把 OpenCode 压成了 Codex）。
             let configured = mode == "fixed" ? service.config.string("menuBarProvider", default: "auto") : "auto"
-            let providerID = activeProviderID
-                ?? (configured == "auto" ? nil : configured)
-                ?? snapshot.worstProviderID()
-                ?? snapshot.providers.first?.id
-            if let id = providerID, let item = snapshot.menuBarItem(for: id) {
-                let scale = service.effectiveMenuBarIconScale
-                icon = MenuBarIcon.make(
-                    provider: id,
-                    value: item.value,
-                    remaining: item.remaining,
-                    scale: scale
-                )
-                let name = ProviderStyles.style(for: id).shortName
-                button.toolTip = "\(name)\n\(item.tooltip)" + (service.isOffline ? "\n网络未连接，显示上次数据" : "")
+            let fixedProvider = mode == "fixed" && configured != "auto"
+                ? (snapshot.provider(withID: configured) ?? service.snapshot?.provider(withID: configured))
+                : nil
+            if mode == "fixed", configured != "auto",
+               fixedProvider == nil || fixedProvider?.status == "error" || fixedProvider?.status == "unconfigured" {
+                let style = ProviderStyles.style(for: configured)
+                icon = MenuBarIcon.make(provider: configured, value: "!", remaining: nil, scale: service.effectiveMenuBarIconScale)
+                if fixedProvider == nil {
+                    button.toolTip = "\(style.shortName) 已隐藏或未启用；请到设置 → 服务与账户重新选择。"
+                } else {
+                    button.toolTip = "\(style.shortName) 当前不可用：\(fixedProvider?.error ?? fixedProvider?.detail ?? "未配置")"
+                }
             } else {
-                icon = MenuBarIcon.make(
-                    provider: "quota",
-                    value: "",
-                    remaining: nil,
-                    scale: service.effectiveMenuBarIconScale
-                )
-                button.toolTip = "没有可显示的 Agent"
+                let providerID = activeProviderID
+                    ?? (configured == "auto" ? nil : configured)
+                    ?? snapshot.worstProviderID()
+                    ?? snapshot.providers.first?.id
+                if let id = providerID, let item = snapshot.menuBarItem(for: id, useRisk: mode == "merged") {
+                    let scale = service.effectiveMenuBarIconScale
+                    icon = MenuBarIcon.make(
+                        provider: id,
+                        value: item.value,
+                        remaining: item.remaining,
+                        scale: scale
+                    )
+                    button.toolTip = item.tooltip + (service.isOffline ? "\n网络未连接，显示上次数据" : "")
+                } else {
+                    icon = MenuBarIcon.make(
+                        provider: "quota",
+                        value: "",
+                        remaining: nil,
+                        scale: service.effectiveMenuBarIconScale
+                    )
+                    button.toolTip = "没有可显示的 Agent"
+                }
             }
         } else {
             icon = MenuBarIcon.make(
@@ -698,12 +703,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return used
     }
 
-    private func frontmostProviderChanged(_ providerID: String?) {
-        // 前台窗口不是用量。打开 WorkBuddy 不代表在用 WorkBuddy 的额度；
-        // 菜单栏只跟随真实额度差值 / 会话活动，前台应用在这里不再改 activeProviderID。
-        _ = providerID
-    }
-
     private func updateActiveProvider(snapshot: QuotaSnapshot, mode: String) {
         let candidates = snapshot.providers.filter { $0.status != "disabled" }
 
@@ -719,8 +718,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if mode == "fixed" {
             let fixed = service.config.string("menuBarProvider", default: "auto")
-            if fixed != "auto", snapshot.provider(withID: fixed) != nil {
-                // 固定模式就是固定：即使这家报错也保持，图标显示 "!"，不偷偷换别家。
+            if fixed != "auto" {
+                // 固定模式就是固定：即使隐藏、停用或报错也保持；render 会显示
+                // 该服务图标 + "!"，绝不悄悄换到自动选择。
                 activeProviderID = fixed
                 return
             }
@@ -747,25 +747,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // 前台 App 不再作为自动切换信号；看真实额度变化和会话活动。
-
-        // OpenCode 本地真正创建/更新会话时，即使窗口不在前台也能补一次。
-        if let sessionDate = OpenCodeActivity.latestSessionDate() {
-            if lastOpenCodeSession == nil {
-                lastOpenCodeSession = sessionDate
-            } else if sessionDate > lastOpenCodeSession! {
-                lastOpenCodeSession = sessionDate
-                if var current = lastUsage["opencode"] {
-                    current.lastUsedAt = now
-                    current.magnitude = max(current.magnitude, 1)
-                    lastUsage["opencode"] = current
-                }
-                if pendingUsage == nil || now > pendingUsage!.at {
-                    pendingUsage = ("opencode", now, 1)
-                }
-            }
-        }
-
+        // Only real quota deltas switch the menu bar. Foreground activation
+        // and local session files are not independent triggers.
         if mode == "auto", let pendingUsage,
            now.timeIntervalSince(lastSwitchAt) >= switchCooldown {
             // 冷却期间只暂存，不丢；到点再切，切完清空，避免旧事件反复触发。
@@ -777,18 +760,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if activeProviderID == nil || snapshot.provider(withID: activeProviderID!) == nil {
             let configured = mode == "fixed" ? service.config.string("menuBarProvider", default: "auto") : "auto"
+            let lastID = service.config.string("lastActiveProvider")
+            let lastDate = FlexibleDateParser.date(from: service.config.string("lastActiveAt"))
             if configured != "auto", snapshot.provider(withID: configured) != nil {
                 activeProviderID = configured
+            } else if !lastID.isEmpty,
+                      snapshot.provider(withID: lastID)?.isUsable == true,
+                      lastDate.map({ now.timeIntervalSince($0) < 7 * 24 * 3600 }) ?? true {
+                // The last provider that actually changed quota is stronger
+                // evidence than a stale 7-day history aggregate.
+                activeProviderID = lastID
             } else if let recent = recentActivityProvider(snapshot: snapshot, now: now) {
                 activeProviderID = recent
                 persistActiveProvider(recent, at: now)
             } else if let stored = storedActivityProvider(snapshot: snapshot, now: now) {
                 activeProviderID = stored
                 persistActiveProvider(stored, at: now)
-            } else if let last = Optional(service.config.string("lastActiveProvider")),
-                      !last.isEmpty,
-                      snapshot.provider(withID: last) != nil {
-                activeProviderID = last
             } else {
                 activeProviderID = snapshot.worstProviderID()
             }
@@ -955,7 +942,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if !checkin.hasCheckedInToday {
             let checkinItem = NSMenuItem(
-                title: "一键签到 Trae / WorkBuddy / 豆包",
+                title: "一键签到 Trae / WorkBuddy",
                 action: #selector(checkinNowMenu),
                 keyEquivalent: ""
             )
@@ -1192,6 +1179,66 @@ final class PillView: NSView {
 /// NSTextField 仍缓存创建时的黑色。
 final class ThemedLabel: NSTextField {
     var roleColor: NSColor = .labelColor
+    var themeFont: (() -> NSFont)?
+    var tracking: CGFloat = 0 {
+        didSet { applyTracking() }
+    }
+    private var applyingTracking = false
+
+    override var alignment: NSTextAlignment {
+        didSet { applyTracking() }
+    }
+
+    func refreshThemeFont() {
+        if let themeFont { font = themeFont() }
+        applyTracking()
+    }
+
+    override var stringValue: String {
+        didSet { applyTracking() }
+    }
+
+    func refreshTracking() { applyTracking() }
+
+    private func applyTracking() {
+        guard !applyingTracking else { return }
+        applyingTracking = true
+        defer { applyingTracking = false }
+        guard tracking != 0 else {
+            if !attributedStringValue.string.isEmpty, attributedStringValue.length > 0 {
+                let plain = NSMutableAttributedString(string: stringValue)
+                if let font { plain.addAttribute(.font, value: font, range: NSRange(location: 0, length: plain.length)) }
+                attributedStringValue = plain
+            }
+            return
+        }
+        let value = NSMutableAttributedString(string: stringValue)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = lineBreakMode
+        if let font { value.addAttribute(.font, value: font, range: NSRange(location: 0, length: value.length)) }
+        value.addAttribute(.kern, value: tracking, range: NSRange(location: 0, length: value.length))
+        value.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: value.length))
+        attributedStringValue = value
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Smiley Sans ships only as an oblique face. Counter-skew the glyphs
+        // around the text baseline so the original theme reads upright.
+        guard Theme.design == .original,
+              font?.fontName == "SmileySans-Oblique",
+              let context = NSGraphicsContext.current?.cgContext else {
+            super.draw(dirtyRect)
+            return
+        }
+        let baseline = bounds.maxY - firstBaselineOffsetFromTop
+        context.saveGState()
+        context.translateBy(x: 0, y: baseline)
+        context.concatenate(CGAffineTransform(a: 1, b: 0, c: tan(3 * .pi / 180), d: 1, tx: 0, ty: 0))
+        context.translateBy(x: 0, y: -baseline)
+        super.draw(dirtyRect)
+        context.restoreGState()
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -1213,11 +1260,15 @@ func label(
     weight: NSFont.Weight = .regular,
     color: NSColor = .labelColor,
     monospaced: Bool = false
-) -> NSTextField {
+) -> ThemedLabel {
     let label = ThemedLabel(labelWithString: text)
-    label.font = monospaced
-        ? .monospacedDigitSystemFont(ofSize: size, weight: weight)
-        : .systemFont(ofSize: size, weight: weight)
+    label.themeFont = {
+        monospaced
+            ? .monospacedDigitSystemFont(ofSize: size, weight: weight)
+            : Theme.bodyFont(size: size, weight: weight)
+    }
+    label.tracking = Theme.design == .original ? 0.2 : 0
+    label.refreshThemeFont()
     label.roleColor = color
     label.textColor = color.resolvedForAppearance()
     label.lineBreakMode = .byTruncatingTail

@@ -17,10 +17,84 @@ enum DesignTheme: String, CaseIterable {
 enum Theme {
     static var design = DesignTheme.original
 
-    static func headingFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        if design == .claude, let font = NSFont(name: "Songti SC Bold", size: size) { return font }
-        return .systemFont(ofSize: size, weight: weight)
+    private static func wenKaiFont(size: CGFloat, bold: Bool = false, mono: Bool = false) -> NSFont? {
+        let names = mono
+            ? (bold ? ["LXGWWenKaiMono-Bold", "LXGWWenKaiMono-Regular"]
+                    : ["LXGWWenKaiMono-Regular", "LXGWWenKaiMono-Light"])
+            : (bold ? ["LXGWWenKai-Bold", "LXGWWenKai-Regular"]
+                    : ["LXGWWenKai-Regular", "LXGWWenKai-Light"])
+        for name in names {
+            if let font = NSFont(name: name, size: size) { return font }
+        }
+        return nil
     }
+
+    private static func roundedFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return NSFont(descriptor: descriptor, size: size) ?? base
+    }
+
+    static func headingFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        switch design {
+        case .claude:
+            if let font = NSFont(name: "Songti SC Bold", size: size) { return font }
+            return .systemFont(ofSize: size, weight: weight)
+        case .glass:
+            return roundedFont(size: size, weight: weight)
+        case .original:
+            return wenKaiFont(size: size, bold: weight == .bold || weight == .semibold)
+                ?? .systemFont(ofSize: size, weight: weight)
+        }
+    }
+
+    /// Service names are display text. Each theme has its own display voice:
+    /// Claude = Songti, glass = rounded SF, original = system.
+    static func providerFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        headingFont(size: size, weight: weight)
+    }
+
+    /// Ordinary UI copy. The glass theme gets the rounded companion face;
+    /// Claude keeps small text sans because Songti is too airy at 11–12 pt.
+    static func bodyFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        switch design {
+        case .glass: return roundedFont(size: size, weight: weight)
+        case .original: return wenKaiFont(size: size, bold: weight == .bold || weight == .semibold)
+            ?? .systemFont(ofSize: size, weight: weight)
+        case .claude: return .systemFont(ofSize: size, weight: weight)
+        }
+    }
+
+    /// Small but important labels (period, reset time, units).
+    static func metadataFont(size: CGFloat) -> NSFont {
+        switch design {
+        case .claude: return .systemFont(ofSize: size, weight: .semibold)
+        case .glass: return roundedFont(size: size, weight: .medium)
+        case .original: return wenKaiFont(size: size, bold: true) ?? .systemFont(ofSize: size, weight: .semibold)
+        }
+    }
+
+    /// Large metric values: serif in Claude, rounded in glass, system digits
+    /// in the original theme.
+    static func valueFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        switch design {
+        case .claude: return NSFont(name: "Georgia", size: size) ?? .systemFont(ofSize: size, weight: weight)
+        case .glass: return roundedFont(size: size, weight: weight)
+        case .original: return wenKaiFont(size: size, bold: true, mono: true)
+            ?? .monospacedDigitSystemFont(ofSize: size, weight: weight)
+        }
+    }
+
+    static var providerNameSize: CGFloat {
+        switch design {
+        case .claude: return 17
+        case .original: return 17
+        case .glass: return 16
+        }
+    }
+    static var metadataSize: CGFloat { design == .claude ? 12 : (design == .glass ? 11.5 : 11) }
+    static var subtitleSize: CGFloat { design == .claude ? 11.5 : 11 }
+    static var valueSize: CGFloat { design == .claude ? 26 : 22 }
 
     /// 显式外观优先于 effectiveAppearance。
     /// 切换外观后 effectiveAppearance 可能晚一个 runloop 才更新，旧代码会在同一帧里

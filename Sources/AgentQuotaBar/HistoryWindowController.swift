@@ -5,20 +5,20 @@ import AppKit
 final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private let scopeMenu = NSMenu(title: "历史视图")
     private let mainScopeItem = NSMenuItem()
-    private let heading = NSTextField(labelWithString: "用量历史")
-    private let monthLabel = NSTextField(labelWithString: "")
+    private let heading = ThemedLabel(labelWithString: "用量历史")
+    private let monthLabel = ThemedLabel(labelWithString: "")
     private static let windowSize = NSSize(width: 840, height: 506)
-    private let yearLabel = NSTextField(labelWithString: "")
-    private let activeCount = NSTextField(labelWithString: "")
-    private let streakCount = NSTextField(labelWithString: "")
-    private let selectedDate = NSTextField(labelWithString: "")
-    private let weekdayLabel = NSTextField(labelWithString: "")
-    private let coverageLabel = NSTextField(labelWithString: "")
+    private let yearLabel = ThemedLabel(labelWithString: "")
+    private let activeCount = ThemedLabel(labelWithString: "")
+    private let streakCount = ThemedLabel(labelWithString: "")
+    private let selectedDate = ThemedLabel(labelWithString: "")
+    private let weekdayLabel = ThemedLabel(labelWithString: "")
+    private let coverageLabel = ThemedLabel(labelWithString: "")
     private var cardBottom: NSLayoutConstraint!
     private weak var statusRow: NSStackView?
     private var entriesForDay: [String: [UsageHistoryEntry]] = [:]
     private var ratingPopover: NSPopover?
-    private let currentLabel = NSTextField(labelWithString: "")
+    private let currentLabel = ThemedLabel(labelWithString: "")
     private let calendarStack = MonthGrid()
     private let detailRows = LedgerStack()
     private var selectedDay = ""
@@ -650,7 +650,11 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private func serviceRow(_ entry: UsageHistoryEntry) -> NSView {
         let style = ProviderStyles.style(for: entry.provider)
         let mark = ProviderMarkView(provider: entry.provider, size: 23)
-        let names = column([label(style.shortName, size: 13, weight: .semibold)], spacing: 3)
+        let nameSize: CGFloat = Theme.design == .original ? 15 : 13
+        let name = label(style.shortName, size: nameSize, weight: .semibold)
+        name.font = Theme.providerFont(size: nameSize, weight: .semibold)
+        name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
+        let names = column([name], spacing: 3)
         let values = Self.consumptionLines(entry)
         let figures = column(values.enumerated().map { index, value in
             let field = label(value, size: index == 0 ? 13 : 11, weight: index == 0 ? .medium : .regular, color: index == 0 ? Theme.text : Theme.secondary)
@@ -707,20 +711,28 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     static func consumptionLines(_ entry: UsageHistoryEntry) -> [String] {
         let totals = entry.recordedDailyTotals
         let known = totals.filter { $0.key.hasPrefix("周期：") || ["积分", "额度"].contains($0.key) || Locale.commonISOCurrencyCodes.contains($0.key) }
-        let positive = known.filter { $0.value > 0 }.sorted { $0.key < $1.key }
-        var lines = positive.map { displayConsumption($0.value, unit: $0.key) }
-        if lines.isEmpty, entry.observedZero {
-            if let unit = entry.balanceUnit, known[unit] != nil { return [displayConsumption(0, unit: unit)] }
-            if known.keys.contains(where: { $0.hasPrefix("周期：") }) { return ["0%"] }
-            if let unit = known.keys.sorted().first { return [displayConsumption(0, unit: unit)] }
+        let periodNames = known.keys.compactMap { key -> String? in
+            guard key.hasPrefix("周期：") else { return nil }
+            return String(key.dropFirst("周期：".count))
+        }
+        let chosenPeriod = periodNames.min(by: { UsageHistoryEntry.periodRank($0) < UsageHistoryEntry.periodRank($1) })
+        var lines: [String] = []
+        if let chosenPeriod, let amount = known["周期：" + chosenPeriod] {
+            if amount > 0 {
+                lines.append(displayConsumption(amount, unit: "周期：" + chosenPeriod))
+            } else if entry.observedZero {
+                lines.append("0%")
+            }
+        } else {
+            let positive = known.filter { !$0.key.hasPrefix("周期：") && $0.value > 0 }.sorted { $0.key < $1.key }
+            lines = positive.map { displayConsumption($0.value, unit: $0.key) }
+            if lines.isEmpty, entry.observedZero {
+                if let unit = entry.balanceUnit, known[unit] != nil { return [displayConsumption(0, unit: unit)] }
+                if let unit = known.keys.sorted().first { return [displayConsumption(0, unit: unit)] }
+            }
         }
         if let cost = entry.cost, cost > 0, let unit = entry.costCurrency {
             lines.append("花费 " + displayConsumption(cost, unit: unit))
-        }
-        if let resets = entry.windowResets {
-            for (window, count) in resets.sorted(by: { $0.key < $1.key }) where count > 0 {
-                lines.append(window + "重置 " + String(count) + " 次")
-            }
         }
         return lines.isEmpty && entry.hasQuotaSpend ? ["已使用"] : lines
     }
@@ -846,7 +858,7 @@ private final class MonthGrid: NSView {
 private final class HistoryDayCell: NSButton {
     var onMove: ((Int) -> Void)?
     var selectedDate = false { didSet { applyStyle(); setAccessibilitySelected(selectedDate) } }
-    private let number = NSTextField(labelWithString: "")
+    private let number = ThemedLabel(labelWithString: "")
     private let todayMark = ThemedSurfaceView()
     private let level: UsageLevel
     init(day: Int?, level: UsageLevel, tooltip: String?, isToday: Bool = false) {

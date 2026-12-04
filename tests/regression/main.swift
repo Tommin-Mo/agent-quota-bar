@@ -26,7 +26,7 @@ func snap(_ providers: [ProviderStatus], _ offset: Double = 0) -> QuotaSnapshot 
     return QuotaSnapshot(schema: 1, updatedAt: stamp, sampledAt: stamp, providers: providers)
 }
 let codex = provider("codex", [window("5 小时", 85), window("本周", 100)])
-check(codex.displayPrimaryValue == "100%" && snap([provider("codex", [window("本周", 100)])]).menuBarItem(for: "codex")?.value == "100", "Codex weekly / full")
+check(codex.displayPrimaryValue == "85%" && snap([provider("codex", [window("5 小时", 85), window("本周", 100)])]).menuBarItem(for: "codex")?.value == "85", "Codex uses the smallest window")
 check(DoubaoQuota.amount(in: "3,020入") == 3020 && DoubaoQuota.amount(in: "0 ↗") == 0, "Doubao sidebar quota handles grouped values and real zero")
 for invalid in ["", "3,02", "1.001", "12%", "3,020 次", "-2", "3 020", "2.50"] {
     check(DoubaoQuota.amount(in: invalid) == nil, "Doubao rejects non-quota token " + invalid)
@@ -55,7 +55,7 @@ for weekly in [10.0, 83.0] {
     let windows = [window("5 小时", 96), window("本周", weekly), window("本月", 90)]
     for metrics in [windows, Array(windows.reversed())] {
         let go = provider("opencode", metrics)
-        check(go.primaryMetric?.label == "本周" && go.displayPrimaryValue == "\(Int(weekly))%" && snap([go]).menuBarItem(for: "opencode")?.value == "\(Int(weekly))", "OpenCode weekly \(weekly) order \(metrics.first?["label"] ?? "")")
+        check(go.primaryMetric?.label == "5 小时" && go.displayPrimaryValue == "96%" && snap([go]).menuBarItem(for: "opencode")?.value == "96", "OpenCode always uses 5 hours, weekly \(weekly) order \(metrics.first?["label"] ?? "")")
     }
 }
 let periodLedger = HistoryStore(configURL: URL(fileURLWithPath:fixture).deletingLastPathComponent().appendingPathComponent("period-probe/config.json"))
@@ -79,8 +79,8 @@ let heatRecords = ["opencode","workbuddy","deepseek"].compactMap { heatLedger.la
 var boundaryFirst = UsageHistoryEntry(date:"2026-01-01",provider:"a")
 boundaryFirst.dailyTotals = ["周期：本周": 9.999999999999998]
 check(UsageHistoryEntry.averageConsumption([boundaryFirst]) == 10 && HistoryWindowController.percentText(9.99) == "9.9%", "ten percent boundary resists floating-point noise and rounding across levels")
-check(heatRecords.compactMap(\.consumptionPercent) == [20,10,20], "one weekly denominator and opening balances survive top-ups")
-check(abs((UsageHistoryEntry.averageConsumption(heatRecords) ?? -1) - 50.0/3) < 0.0001, "three providers contribute equal weight")
+check(heatRecords.compactMap(\.consumptionPercent) == [40,10,20], "smallest positive period and opening balances survive top-ups")
+check(abs((UsageHistoryEntry.averageConsumption(heatRecords) ?? -1) - 70.0/3) < 0.0001, "three providers contribute equal weight")
 let resetTime = start.addingTimeInterval(4).timeIntervalSince1970 * 1000
 for (offset, used, reset) in [(3.0,30.0,resetTime),(5.0,12.0,resetTime + 86400000)] {
     var cycle = window("本周",100-used)
@@ -145,6 +145,10 @@ for (amount, unit, expected) in [(2.0, "周期：本周", "本周 2%"), (0.5, "�
 }
 var mixedUsage = UsageHistoryEntry(date:"2026-11-18",provider:"codex")
 mixedUsage.dailyTotals = ["周期：本周":3, "个百分点":6]
+var multiWindowHistory = UsageHistoryEntry(date:"2026-11-24", provider:"opencode")
+multiWindowHistory.dailyTotals = ["周期：5 小时":4, "周期：本周":2, "周期：本月":1]
+multiWindowHistory.windowResets = ["5 小时":3]
+check(HistoryWindowController.consumptionLines(multiWindowHistory) == ["5 小时 4%"], "history shows consumption, not reset count")
 check(HistoryWindowController.consumptionLines(mixedUsage) == ["本周 3%"], "only the known three percent appears in history")
 mixedUsage.dailyTotals = ["周期：本周":0, "周期：5 小时":0, "周期：本月":0]
 check(HistoryWindowController.consumptionLines(mixedUsage) == ["0%"], "three unused windows produce one zero")
@@ -157,7 +161,7 @@ check(mixedUsage.consumptionPercent == 6 && HistoryWindowController.consumptionL
 var resetUsage = UsageHistoryEntry(date: "2026-11-23", provider: "codex")
 resetUsage.dailyTotals = ["周期：本周": 3]
 resetUsage.windowResets = ["5 小时": 2]
-check(HistoryWindowController.consumptionLines(resetUsage) == ["本周 3%", "5 小时重置 2 次"], "Codex resets are visible in history details")
+check(HistoryWindowController.consumptionLines(resetUsage) == ["本周 3%"], "window resets are not consumption")
 check(UsageHistoryEntry.averageConsumption([mixedUsage, knownZero, missingBase]) == 3 && UsageLevel.forDay([mixedUsage, knownZero, missingBase]) == .light, "six and a comparable zero average to three even with an unconvertible wallet")
 var oldTagged = mixedUsage
 oldTagged.dailyTotals = nil
@@ -173,7 +177,7 @@ for (amount, expected) in [(0.01,UsageLevel.light),(9.999,.light),(10,.medium),(
 }
 mixedUsage.dailyTotals = ["周期：本周":0, "周期：5 小时":5]
 mixedUsage.referenceWindow = "本周"
-check(UsageLevel.forDay([mixedUsage]) == .spent, "activity outside a zero reference window does not paint an unused day")
+check(UsageLevel.forDay([mixedUsage]) == .light, "smallest positive window drives the heat level")
 let menuSample = MenuBarIcon.make(provider:"codex", value:"78", remaining:78)
 let walletSample = MenuBarIcon.make(provider:"deepseek", value:"¥8", remaining:nil)
 check(menuSample.foreground.isTemplate && walletSample.foreground.isTemplate, "logo, ring digits and plain balance use native status item tint")
@@ -442,22 +446,20 @@ togglePanel("opencode")
 togglePanel("opencode")
 check(views(panel.view).contains { $0 === anchoredLogo } && anchoredRow.toggleButton.accessibilityLabel() == "收起 OpenCode", "repeated disclosure keeps the same logo and live button")
 panel.update(snapshot:nil,error:nil,isRefreshing:true)
-check(labels(panel.view).contains("83%") && labels(panel.view).contains("正在刷新…"), "in-flight refresh preserves the last available quota")
+check(labels(panel.view).contains("96%") && labels(panel.view).contains("正在刷新…"), "in-flight refresh preserves the last available quota")
 let weeklyLabels = labels(panel.view)
-check(weeklyLabels.filter { $0.contains("83%") }.count == 1 && !weeklyLabels.contains("已用 17%") && weeklyLabels.contains("周五重置"), "weekly remaining and reset appear once together")
-check(views(panel.view).compactMap { $0 as? BarView }.contains { $0.accessibilityLabel() == "5 小时剩余额度" }, "each quota bar identifies its window")
+check(weeklyLabels.filter { $0.contains("96%") }.count == 1 && !weeklyLabels.contains("已用 17%"), "the five-hour remaining value appears once")
+check(views(panel.view).compactMap { $0 as? BarView }.contains { $0.accessibilityLabel() == "本周剩余额度" }, "expanded quota bars identify their windows")
 let windows = snap([provider("opencode", [window("5 小时", 96), weekly83, window("每日", 91)])])
 settings.updateProviderStatuses(windows)
-let period = views(settingsRoot).compactMap { $0 as? NSSegmentedControl }.first { $0.accessibilityLabel() == "OpenCode 主额度周期" }!
-period.selectedSegment = (0..<period.segmentCount).first { period.label(forSegment: $0) == "每日" }!
-_ = period.sendAction(period.action, to:period.target)
+check(!labels(settingsRoot).contains("主额度周期"), "panel window preference has been removed")
 panel.update(snapshot:windows,error:nil,isRefreshing:false)
 togglePanel("opencode")
-check(labels(panel.view).contains("每日剩余") && labels(panel.view).contains("91%") && !labels(panel.view).contains("已用 17%") && ConfigStore().string("panelWindow.opencode") == "每日", "daily choice persists and drives compact row")
+check(labels(panel.view).contains("5 小时剩余") && labels(panel.view).contains("96%") && !labels(panel.view).contains("已用 17%"), "compact row uses the smallest window")
 panel.update(snapshot:snap([provider("opencode",[weekly83])]),error:nil,isRefreshing:false)
-check(labels(panel.view).contains("本周剩余") && labels(panel.view).contains("83%"), "missing preferred window falls back with the real window name")
+check(labels(panel.view).contains("本周剩余") && labels(panel.view).contains("83%"), "single window still names the real period")
 let oneWindow = window("本周", 82).merging(["detail":"6 天后重置"]) { _,value in value }
-panel.update(snapshot:snap([provider("codex",[oneWindow]), provider("opencode",[weekly83,window("5 小时",96)])]),error:nil,isRefreshing:false)
+panel.update(snapshot:snap([provider("codex",[oneWindow, window("5 小时",62)]), provider("opencode",[weekly83,window("5 小时",96)])]),error:nil,isRefreshing:false)
 panel.expandForSnapshot("opencode")
 panel.view.layoutSubtreeIfNeeded()
 func fieldFrame(_ value: String) -> NSRect? {
@@ -468,9 +470,9 @@ for design in [DesignTheme.claude, .glass, .original] {
     Theme.design = design
     panel.refreshAppearance()
     panel.view.layoutSubtreeIfNeeded()
-    let number = fieldFrame("83%")!, name = fieldFrame("OpenCode")!
+    let number = fieldFrame("96%")!, name = fieldFrame("OpenCode")!
     check(number.midX > name.midX, "primary value and name follow the theme layout: " + design.title)
-    check(labels(panel.view).contains("周五重置") && labels(panel.view).contains("剩 96%"), "theme switch preserves reset and expanded windows")
+    check(labels(panel.view).contains("周五重置") && labels(panel.view).contains("剩 83%"), "theme switch preserves reset and expanded windows")
 }
 do {
     let savedDesign = Theme.design, savedAppearance = NSApp.appearance
@@ -505,11 +507,7 @@ do {
                               }) else { return false }
                         let frame = field.convert(field.bounds, to: row)
                         rightEdges.append(frame.maxX)
-                        if column.arrangedSubviews.count == 1 {
-                            guard abs(frame.midY - row.bounds.midY) <= 1 else { return false }
-                        } else {
-                            captionedTopInsets.append(row.bounds.maxY - frame.maxY)
-                        }
+                        captionedTopInsets.append(row.bounds.maxY - frame.maxY)
                     }
                     return rightEdges.count == 6 && Set(rightEdges).count == 1 && Set(captionedTopInsets).count == 1
                 }
@@ -535,9 +533,9 @@ do {
         }
     }
 }
-let alignedValues = ["82%", "83%", "6 天后重置", "周五重置", "剩 96%"].compactMap(fieldFrame)
+let alignedValues = ["62%", "96%", "剩 83%"].compactMap(fieldFrame)
 let rightEdges = alignedValues.map(\.maxX)
-check(rightEdges.count == 5 && (rightEdges.max()! - rightEdges.min()!) < 1.1, "both primary quotas, both resets and expanded window share one trailing rail")
+check(rightEdges.count == 3 && (rightEdges.max()! - rightEdges.min()!) < 1.1, "primary quotas and expanded window share one trailing rail")
 for expandedID in ["opencode", "codex"] {
     panel.update(snapshot:snap([provider("codex",[oneWindow,window("5 小时",62)]), provider("opencode",[weekly83,window("5 小时",96)])]),error:nil,isRefreshing:false)
     panel.expandForSnapshot(expandedID)
@@ -549,10 +547,28 @@ for expandedID in ["opencode", "codex"] {
               let name = children.compactMap({ $0 as? NSTextField }).first(where: { ["Codex","OpenCode"].contains($0.stringValue) }),
               let button = children.first(where: { $0.identifier?.rawValue.hasPrefix("toggle-") == true }) else { return nil }
         let mark = logo.convert(logo.bounds,to:row), title = name.convert(name.bounds,to:row), action = button.convert(button.bounds,to:row)
-        guard abs(mark.midY - title.midY) <= 1 && abs(action.midY - title.midY) <= 1 else { return nil }
+        // Logo and disclosure button are centered on the full header, not
+        // the title's first line; they must still share one horizontal axis.
+        guard abs(mark.midY - action.midY) <= 1 else { return nil }
         return (mark.minX,title.minX,action.maxX)
     }
     check(aligned.count == 2 && aligned[0].0 == aligned[1].0 && aligned[0].1 == aligned[1].1 && aligned[0].2 == aligned[1].2, "logos, names and disclosure buttons align when expanding " + expandedID)
+}
+do {
+    let fontPanel = QuotaPopoverViewController(service: service)
+    _ = fontPanel.view
+    let fontSnapshot = snap([provider("codex", [window("本周", 83)])])
+    let savedDesign = Theme.design
+    defer { Theme.design = savedDesign }
+    Theme.design = .original
+    fontPanel.update(snapshot: fontSnapshot, error: nil, isRefreshing: false)
+    fontPanel.view.layoutSubtreeIfNeeded()
+    let originalName = views(fontPanel.view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Codex" }?.font?.fontName ?? ""
+    Theme.design = .glass
+    fontPanel.refreshAppearance()
+    fontPanel.view.layoutSubtreeIfNeeded()
+    let glassName = views(fontPanel.view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Codex" }?.font?.fontName ?? ""
+    check(originalName.contains("LXGWWenKai") && !originalName.isEmpty && originalName != glassName, "墨绿 uses WenKai and rebuilds on theme switch")
 }
 let toolsInHeader = views(panel.view).compactMap { $0 as? HeaderIconButton }
 check(toolsInHeader.filter { $0.accessibilityLabel() == "用量历史" }.count == 1, "history has a dedicated header action")
@@ -1024,7 +1040,7 @@ check(edgeCases.allSatisfy { QuotaSeverity.from(remaining:$0.0) == $0.1 } && !vi
 let missingDay = views(historyRoot).compactMap { $0 as? NSButton }.first { $0.toolTip?.contains("当天没有用量记录") == true }
 check(missingDay.map { labels($0).contains { Int($0) != nil } } == true, "unrated date contains only its day number")
 let baseTextFields = views(settingsRoot).compactMap { $0 as? QuotaTextField }
-check(baseTextFields.filter { $0.accessibilityLabel()?.contains("阈值") == true }.count == 6, "all six numeric thresholds share one native editing control")
+check(baseTextFields.filter { $0.accessibilityLabel()?.contains("阈值") == true }.count == 5, "all five numeric thresholds share one native editing control")
 // Exercise the disclosure through its native buttons in a disposable two-day history.
 let yesterday = Calendar.current.date(byAdding:.day,value:-1,to:start)!
 let priorKey = HistoryStore.dayKey(yesterday)

@@ -183,7 +183,7 @@ final class QuotaService {
         ProviderRegistry.update(from: providers)
         latestSnapshot = merged
         UsageTracker.shared.record(snapshot: incoming, only: only.map(Set.init))
-        HistoryStore.shared.record(snapshot: incoming, only: only.map(Set.init), preferredWindows: config.dictionary("panelWindow") as? [String: String] ?? [:])
+        HistoryStore.shared.record(snapshot: incoming, only: only.map(Set.init))
         saveCache(merged)
     }
 
