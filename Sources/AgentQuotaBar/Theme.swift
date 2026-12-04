@@ -80,8 +80,8 @@ enum Theme {
         switch design {
         case .claude: return NSFont(name: "Georgia", size: size) ?? .systemFont(ofSize: size, weight: weight)
         case .glass: return roundedFont(size: size, weight: weight)
-        case .original: return wenKaiFont(size: size, bold: true, mono: true)
-            ?? .monospacedDigitSystemFont(ofSize: size, weight: weight)
+        case .original: return wenKaiFont(size: size, bold: true)
+            ?? .systemFont(ofSize: size, weight: weight)
         }
     }
 

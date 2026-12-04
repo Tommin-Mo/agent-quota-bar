@@ -1020,7 +1020,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         let headline = provider.primaryMetric
         let ink = headline?.remainingPercent.map { $0 > QuotaStyle.warningPercent ? Theme.text : QuotaSeverity.from(remaining: $0).color } ?? valueColor(provider)
         let valueSize = Theme.valueSize
-        let value = label(headline.map(provider.valueText) ?? provider.displayPrimaryValue, size: valueSize, weight: .semibold, color: ink, monospaced: Theme.design != .claude)
+        let value = label(headline.map(provider.valueText) ?? provider.displayPrimaryValue, size: valueSize, weight: .semibold, color: ink, monospaced: false)
         value.alignment = .right
         value.refreshTracking()
         value.identifier = NSUserInterfaceItemIdentifier("primary-quota")
