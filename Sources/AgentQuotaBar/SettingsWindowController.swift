@@ -443,7 +443,7 @@ final class SettingsWindowController: NSWindowController {
         toolbar.designLayout = { [weak toolbar] design in
             top.constant = 8
             leading.constant = 8
-            bottom.constant = -12
+            bottom.constant = 0
             toolbar?.layer?.cornerRadius = design == .glass ? 18 : 0
             toolbar?.surfaceColor = design == .claude ? Theme.background : Theme.sidebar
         }
