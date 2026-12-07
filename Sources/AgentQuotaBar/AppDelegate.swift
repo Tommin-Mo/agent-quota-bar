@@ -509,6 +509,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateActiveProvider(snapshot: snapshot, mode: mode)
         }
 
+        // The status item is a control, not a hover card. A persistent
+        // NSToolTip here leaks over other apps and cannot be dismissed.
+        button.toolTip = nil
+
         let icon: MenuBarIcon
         if let snapshot = visibleSnapshot {
             // 自动模式只看 activeProviderID；menuBarProvider 是“固定模式”的遗留值，
@@ -521,11 +525,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                fixedProvider == nil || fixedProvider?.status == "error" || fixedProvider?.status == "unconfigured" {
                 let style = ProviderStyles.style(for: configured)
                 icon = MenuBarIcon.make(provider: configured, value: "!", remaining: nil, scale: service.effectiveMenuBarIconScale)
-                if fixedProvider == nil {
-                    button.toolTip = "\(style.shortName) 已隐藏或未启用；请到设置 → 服务与账户重新选择。"
-                } else {
-                    button.toolTip = "\(style.shortName) 当前不可用：\(fixedProvider?.error ?? fixedProvider?.detail ?? "未配置")"
-                }
+                button.setAccessibilityHelp(fixedProvider == nil
+                    ? "\(style.shortName) 已隐藏或未启用；请到设置 → 服务与账户重新选择。"
+                    : "\(style.shortName) 当前不可用：\(fixedProvider?.error ?? fixedProvider?.detail ?? "未配置")")
             } else {
                 let providerID = activeProviderID
                     ?? (configured == "auto" ? nil : configured)
@@ -539,7 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         remaining: item.remaining,
                         scale: scale
                     )
-                    button.toolTip = item.tooltip + (service.isOffline ? "\n网络未连接，显示上次数据" : "")
+                    button.setAccessibilityHelp(item.tooltip + (service.isOffline ? "\n网络未连接，显示上次数据" : ""))
                 } else {
                     icon = MenuBarIcon.make(
                         provider: "quota",
@@ -547,7 +549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         remaining: nil,
                         scale: service.effectiveMenuBarIconScale
                     )
-                    button.toolTip = "没有可显示的 Agent"
+                    button.setAccessibilityHelp("没有可显示的 Agent")
                 }
             }
         } else {
@@ -557,9 +559,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 remaining: nil,
                 scale: service.effectiveMenuBarIconScale
             )
-            button.toolTip = service.isOffline
+            button.setAccessibilityHelp(service.isOffline
                 ? "网络未连接，等待恢复"
-                : (service.errorMessage ?? "点击打开面板")
+                : (service.errorMessage ?? "点击打开面板"))
         }
 
         button.image = icon.foreground
