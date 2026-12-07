@@ -1123,7 +1123,10 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             header.heightAnchor.constraint(greaterThanOrEqualTo: badge.heightAnchor, constant: 8)
         ])
         if subText.isEmpty {
-            body.centerYAnchor.constraint(equalTo: header.centerYAnchor).isActive = true
+            // Align the single-line product name with the large value, not the
+            // whole header. Headers include a caption line below the value, so
+            // centering on the header drops the name too low.
+            body.centerYAnchor.constraint(equalTo: valueRow.centerYAnchor).isActive = true
         } else {
             body.topAnchor.constraint(equalTo: header.topAnchor, constant: 3).isActive = true
         }

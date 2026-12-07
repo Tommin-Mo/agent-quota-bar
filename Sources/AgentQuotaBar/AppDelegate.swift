@@ -1207,14 +1207,6 @@ final class ThemedLabel: NSTextField {
         guard !applyingTracking else { return }
         applyingTracking = true
         defer { applyingTracking = false }
-        guard tracking != 0 || textStroke != 0 else {
-            if !attributedStringValue.string.isEmpty, attributedStringValue.length > 0 {
-                let plain = NSMutableAttributedString(string: stringValue)
-                if let font { plain.addAttribute(.font, value: font, range: NSRange(location: 0, length: plain.length)) }
-                attributedStringValue = plain
-            }
-            return
-        }
         let value = NSMutableAttributedString(string: stringValue)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = alignment
