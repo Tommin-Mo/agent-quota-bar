@@ -13,6 +13,14 @@ private enum SettingsLayout {
     static let actionWidth: CGFloat = 88
     static let compactWidth: CGFloat = 64
     static let wideActionWidth: CGFloat = 112
+
+    static func radius(for design: DesignTheme) -> CGFloat {
+        switch design {
+        case .original: return 8
+        case .glass: return 16
+        case .claude: return 4
+        }
+    }
 }
 
 private var appVersionText: String {
@@ -444,7 +452,7 @@ final class SettingsWindowController: NSWindowController {
             top.constant = 8
             leading.constant = 8
             bottom.constant = 0
-            toolbar?.layer?.cornerRadius = design == .glass ? 18 : 0
+            toolbar?.layer?.cornerRadius = design == .glass ? SettingsLayout.radius(for: design) : 0
             toolbar?.surfaceColor = design == .claude ? Theme.background : Theme.sidebar
         }
         NSLayoutConstraint.activate([
@@ -1596,7 +1604,7 @@ final class SettingsWindowController: NSWindowController {
             card?.surfaceColor = design == .claude ? Theme.surfaceAlt : Theme.surface
             card?.surfaceBorderColor = Theme.separator
             card?.surfaceBorderWidth = design == .claude ? 0 : 0.5
-            card?.layer?.cornerRadius = design == .claude ? 5 : design == .glass ? 15 : 12
+            card?.layer?.cornerRadius = SettingsLayout.radius(for: design)
         }
         card.layer?.cornerCurve = .continuous
         card.translatesAutoresizingMaskIntoConstraints = false
