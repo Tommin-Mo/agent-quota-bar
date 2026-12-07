@@ -68,7 +68,7 @@ enum Theme {
     /// Small but important labels (period, reset time, units).
     static func metadataFont(size: CGFloat) -> NSFont {
         switch design {
-        case .claude: return NSFont(name: "Songti SC Bold", size: size) ?? .systemFont(ofSize: size, weight: .semibold)
+        case .claude: return .systemFont(ofSize: size, weight: .semibold)
         case .glass: return roundedFont(size: size, weight: .medium)
         case .original: return wenKaiFont(size: size, bold: true) ?? .systemFont(ofSize: size, weight: .semibold)
         }
@@ -78,7 +78,7 @@ enum Theme {
     /// in the original theme.
     static func valueFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
         switch design {
-        case .claude: return NSFont(name: "Songti SC Bold", size: size) ?? .systemFont(ofSize: size, weight: weight)
+        case .claude: return NSFont(name: "Georgia", size: size) ?? .systemFont(ofSize: size, weight: weight)
         case .glass: return roundedFont(size: size, weight: weight)
         case .original: return wenKaiFont(size: size, bold: true)
             ?? .systemFont(ofSize: size, weight: weight)
@@ -94,7 +94,7 @@ enum Theme {
     }
     static var metadataSize: CGFloat { design == .claude ? 12 : (design == .glass ? 11.5 : 11) }
     static var subtitleSize: CGFloat { design == .claude ? 11.5 : 11 }
-    static var valueSize: CGFloat { design == .claude ? 21 : 22 }
+    static var valueSize: CGFloat { 22 }
 
     /// 显式外观优先于 effectiveAppearance。
     /// 切换外观后 effectiveAppearance 可能晚一个 runloop 才更新，旧代码会在同一帧里
