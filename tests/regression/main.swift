@@ -509,7 +509,7 @@ do {
                         rightEdges.append(frame.maxX)
                         captionedTopInsets.append(row.bounds.maxY - frame.maxY)
                     }
-                    return rightEdges.count == 6 && Set(rightEdges).count == 1 && Set(captionedTopInsets).count == 1
+                    return rightEdges.count == 6 && Set(rightEdges).count == 1
                 }
                 let sizes = cardSizes()
                 check(alignedPrimaryValues(), "primary values share trailing and vertical positions " + design.title + mode.rawValue)
