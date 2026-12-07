@@ -1023,6 +1023,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         let valueSize = Theme.valueSize
         let value = label(headline.map(provider.valueText) ?? provider.displayPrimaryValue, size: valueSize, weight: .semibold, color: ink, monospaced: false)
         value.alignment = .right
+        value.setContentCompressionResistancePriority(.required, for: .horizontal)
         value.refreshTracking()
         value.identifier = NSUserInterfaceItemIdentifier("primary-quota")
         value.font = Theme.valueFont(size: valueSize, weight: .semibold)
@@ -1038,6 +1039,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         if let window = headline, window.kind == "percent" {
             let period = label(window.label + "剩余", size: Theme.metadataSize, weight: .semibold, color: Theme.design == .claude ? Theme.text : Theme.secondary)
             period.font = Theme.metadataFont(size: Theme.metadataSize)
+            period.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             period.themeFont = { Theme.metadataFont(size: Theme.metadataSize) }
             valueRow.insertArrangedSubview(period, at: 0)
         }
@@ -1116,7 +1118,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             metricColumn.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -rightInset),
             metricColumn.topAnchor.constraint(greaterThanOrEqualTo: header.topAnchor, constant: 3),
             metricColumn.leadingAnchor.constraint(greaterThanOrEqualTo: body.trailingAnchor, constant: 8),
-            metricColumn.widthAnchor.constraint(equalToConstant: 132),
+            metricColumn.widthAnchor.constraint(equalToConstant: 136),
             valueRow.widthAnchor.constraint(equalTo: metricColumn.widthAnchor),
             header.heightAnchor.constraint(greaterThanOrEqualTo: metricColumn.heightAnchor, constant: 8),
             header.heightAnchor.constraint(greaterThanOrEqualTo: body.heightAnchor, constant: 8),
