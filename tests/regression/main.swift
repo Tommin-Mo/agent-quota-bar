@@ -675,7 +675,7 @@ check(proxy2.isHidden && ConfigStore().string("proxy") == "off", "off mode saves
 pickProxyMode(0)
 check(ConfigStore().string("proxy") == "auto", "system proxy restores existing configuration format")
 let tabs = settingsViews.compactMap { $0 as? SettingsTabButton }
-check(tabs.map(\.keyEquivalent) == (1...9).map(String.init) && tabs.allSatisfy { $0.keyEquivalentModifierMask.contains(.command) }, "nine settings pages have command-number shortcuts")
+check(tabs.map(\.keyEquivalent) == (1...6).map(String.init) && tabs.allSatisfy { $0.keyEquivalentModifierMask.contains(.command) }, "six settings pages have command-number shortcuts")
 if let win = settings2.window, let serviceTab = tabs.first(where: { $0.title == "外观" }),
    let jump = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                timestamp: 0, windowNumber: win.windowNumber, context: nil,
@@ -683,8 +683,8 @@ if let win = settings2.window, let serviceTab = tabs.first(where: { $0.title == 
     win.makeKeyAndOrderFront(nil)
     let handled = win.performKeyEquivalent(with: jump)
     check(handled && serviceTab.selected, "command-one opens the appearance page through the window")
-    tabs.first(where: { $0.title == "运行" })?.performClick(nil)
-    check(tabs.first(where: { $0.title == "运行" })?.selected == true, "clicking General restores its page")
+    tabs.first(where: { $0.title == "运行与关于" })?.performClick(nil)
+    check(tabs.first(where: { $0.title == "运行与关于" })?.selected == true, "clicking General restores its page")
     win.orderOut(nil)
 }
 let appearance = settingsViews.compactMap { $0 as? NSSegmentedControl }.first { $0.accessibilityLabel() == "明暗外观" }!
@@ -768,7 +768,7 @@ for _ in 0..<10 {
         stablePages = stablePages && settings2.window!.frame == initialFrame && tab.selected
     }
 }
-check(!unneededScroll, "all nine standard settings pages fit the visible height")
+check(!unneededScroll, "all six standard settings pages fit the visible height")
 let viewport = settingsViews.first { $0.identifier?.rawValue == "settings-content" }!
 for design in DesignTheme.allCases {
     Theme.design = design
@@ -782,7 +782,7 @@ for design in DesignTheme.allCases {
     }
 }
 check(stablePages, "60 settings transitions preserve window frame and selection")
-tabs.first { $0.title == "额度颜色" }!.performClick(nil)
+tabs.first { $0.title == "外观" }!.performClick(nil)
 check(!warn.isHiddenOrHasHiddenAncestor, "advanced thresholds remain editable")
 func submitNumber(_ field: NSTextField, _ input: String) {
     field.stringValue = input

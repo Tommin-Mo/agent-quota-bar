@@ -2,6 +2,19 @@ import UserNotifications
 import AppKit
 import SwiftUI
 
+private enum SettingsLayout {
+    static let sectionSpacing: CGFloat = 12
+    static let cardPadding: CGFloat = 20
+    static let rowMinHeight: CGFloat = 38
+    static let rowPadding: CGFloat = 4
+    static let captionSpacing: CGFloat = 5
+    static let controlHeight: CGFloat = 28
+    static let buttonHeight: CGFloat = 28
+    static let actionWidth: CGFloat = 88
+    static let compactWidth: CGFloat = 64
+    static let wideActionWidth: CGFloat = 112
+}
+
 private var appVersionText: String {
     let short = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4"
     let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "?"
@@ -459,7 +472,7 @@ final class SettingsWindowController: NSWindowController {
 
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
-        contentStack.spacing = 12
+        contentStack.spacing = SettingsLayout.sectionSpacing
         contentStack.detachesHiddenViews = true
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -477,15 +490,12 @@ final class SettingsWindowController: NSWindowController {
         let services = makeServicesPage()
         let general = makeGeneralPage()
         let groups = [
-            composePage([appearance]),
+            composePage([appearance, alerts[1]]),
             composePage(menu),
             composePage([alerts[0]]),
-            composePage([alerts[1]]),
             composePage([services[0]]),
-            composePage([services[1]]),
-            composePage([general[1]]),
-            composePage([general[0]]),
-            makeAboutPage()
+            composePage([services[1], general[1]]),
+            composePage([general[0], makeAboutPage()])
         ]
         pageViews = zip(Self.destinations, groups).map { destination, group in
             composePage([pageHeader(destination.title), group])
@@ -512,12 +522,9 @@ final class SettingsWindowController: NSWindowController {
         SettingsDestination(title: "外观", symbol: "circle.lefthalf.filled", group: "界面"),
         SettingsDestination(title: "菜单栏", symbol: "menubar.rectangle", group: "界面"),
         SettingsDestination(title: "低额度通知", symbol: "bell", group: "提醒"),
-        SettingsDestination(title: "额度颜色", symbol: "paintpalette", group: "提醒"),
         SettingsDestination(title: "服务与账户", symbol: "person.2", group: "服务"),
-        SettingsDestination(title: "本机接入", symbol: "lock.shield", group: "服务"),
-        SettingsDestination(title: "签到", symbol: "calendar.badge.clock", group: "服务"),
-        SettingsDestination(title: "运行", symbol: "gearshape", group: "应用"),
-        SettingsDestination(title: "关于", symbol: "info.circle", group: "应用")
+        SettingsDestination(title: "接入与签到", symbol: "lock.shield", group: "服务"),
+        SettingsDestination(title: "运行与关于", symbol: "gearshape", group: "应用")
     ]
 
     private func buildSidebar(in bar: NSView) {
@@ -986,7 +993,7 @@ final class SettingsWindowController: NSWindowController {
         scaleLabel.textColor = Theme.secondary
         scaleLabel.stringValue = String(format: "%.2f×", scaleSlider.doubleValue)
 
-        let resetScale = NSButton(title: "恢复默认", target: self, action: #selector(resetScale))
+        let resetScale = styleActionButton(NSButton(title: "恢复默认", target: self, action: #selector(resetScale)))
         resetScale.bezelStyle = .rounded
         resetScale.isBordered = true
         resetScale.font = .systemFont(ofSize: 12)
@@ -997,7 +1004,7 @@ final class SettingsWindowController: NSWindowController {
         scaleRow.alignment = .centerY
         scaleRow.spacing = 10
 
-        let resetOrder = NSButton(title: "恢复默认顺序", target: self, action: #selector(resetOrder))
+        let resetOrder = styleActionButton(NSButton(title: "恢复默认顺序", target: self, action: #selector(resetOrder)), width: SettingsLayout.wideActionWidth)
         resetOrder.bezelStyle = .rounded
         resetOrder.font = .systemFont(ofSize: 13, weight: .medium)
         resetOrder.contentTintColor = Theme.accent
@@ -1014,7 +1021,7 @@ final class SettingsWindowController: NSWindowController {
         orderSelector.action = #selector(orderSelectionChanged)
         for (button, title) in [(earlier, "上移"), (later, "下移")] {
             button.title = title
-            button.bezelStyle = .rounded
+            _ = styleActionButton(button, width: SettingsLayout.compactWidth)
             button.target = self
             button.action = #selector(moveOrder(_:))
         }
@@ -1107,34 +1114,16 @@ final class SettingsWindowController: NSWindowController {
             } catch { NSApp.presentError(error) }
         }
         directory.toolTip = "打开其他 Agent 的额度文件目录"
-        serviceScrollHint.font = .systemFont(ofSize: 11)
-        serviceScrollHint.textColor = Theme.tertiary
-        serviceScrollHint.alignment = .right
-        let footer = NSStackView(views: [directory, NSView(), serviceScrollHint])
+        _ = styleActionButton(directory, width: SettingsLayout.actionWidth)
+        serviceList.translatesAutoresizingMaskIntoConstraints = false
+        serviceList.setAccessibilityElement(true)
+        serviceList.setAccessibilityRole(.list)
+        serviceList.setAccessibilityLabel("服务与账户列表")
+        let footer = NSStackView(views: [directory, NSView()])
         footer.orientation = .horizontal
         footer.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
 
-        serviceScroll.drawsBackground = false
-        serviceScroll.hasVerticalScroller = true
-        serviceScroll.autohidesScrollers = false
-        serviceScroll.scrollerStyle = .overlay
-        serviceScroll.borderType = .noBorder
-        serviceScroll.translatesAutoresizingMaskIntoConstraints = false
-        serviceList.translatesAutoresizingMaskIntoConstraints = false
-        serviceScroll.documentView = serviceList
-        let clip = serviceScroll.contentView
-        NSLayoutConstraint.activate([
-            serviceList.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
-            serviceList.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
-            serviceList.topAnchor.constraint(equalTo: clip.topAnchor),
-            serviceList.widthAnchor.constraint(equalTo: clip.widthAnchor),
-        ])
-        serviceScroll.identifier = NSUserInterfaceItemIdentifier("service-scroll")
-        serviceScroll.setAccessibilityLabel("服务与账户列表")
-        serviceScroll.setAccessibilityRole(.list)
-        serviceScrollHeight = serviceScroll.heightAnchor.constraint(equalToConstant: 260)
-        serviceScrollHeight?.isActive = true
-        let table = groupCard([tableHeader, separator(), serviceScroll, footer])
+        let table = groupCard([tableHeader, separator(), serviceList, footer])
         displayHeading = visibilityHeading
         alignServiceHeading()
         return [table, composePage([
@@ -1167,18 +1156,7 @@ final class SettingsWindowController: NSWindowController {
         populateFixedProviders()
     }
 
-    private func updateServiceScrollHeight() {
-        let rows = providerOrder.compactMap { serviceViews[$0] }
-        guard !rows.isEmpty else {
-            serviceScrollHeight?.constant = 150
-            return
-        }
-        let visible = Array(rows.prefix(5))
-        let contentHeight = visible.reduce(CGFloat(0)) { $0 + max(1, $1.fittingSize.height) }
-            + CGFloat(max(0, visible.count - 1))
-        // 只显示完整行：第六家及以后通过滚动查看，绝不把下一行切一半。
-        serviceScrollHeight?.constant = min(300, max(150, contentHeight))
-    }
+    private func updateServiceScrollHeight() {}
 
     private func alignServiceHeading() {
         displayHeadingPosition?.isActive = false
@@ -1190,9 +1168,6 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func displayServicePage() {
         displayHeadingPosition?.isActive = false
-        serviceScrollHint.stringValue = providerOrder.count > 5
-            ? "还有 \(providerOrder.count - 5) 个 · 上下滚动"
-            : ""
         serviceList.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for id in providerOrder {
             guard let row = serviceViews[id] else { continue }
@@ -1205,11 +1180,10 @@ final class SettingsWindowController: NSWindowController {
             row.widthAnchor.constraint(equalTo: serviceList.widthAnchor).isActive = true
         }
         alignServiceHeading()
-        DispatchQueue.main.async { [weak self] in self?.updateServiceScrollHeight() }
     }
 
     private func localConfigRow(_ path: NSTextField) -> NSView {
-        let open = NSButton(title: "在访达中显示", target: self, action: #selector(revealConfig))
+        let open = styleActionButton(NSButton(title: "在访达中显示", target: self, action: #selector(revealConfig)), width: SettingsLayout.wideActionWidth)
         open.bezelStyle = .rounded
         open.font = .systemFont(ofSize: 11)
         open.setAccessibilityLabel("在访达中显示配置文件")
@@ -1578,7 +1552,7 @@ final class SettingsWindowController: NSWindowController {
         let path = label(config, size: 11, color: Theme.secondary)
         path.lineBreakMode = .byTruncatingMiddle
 
-        let open = NSButton(title: "打开配置文件…", target: self, action: #selector(openConfig))
+        let open = styleActionButton(NSButton(title: "打开配置文件…", target: self, action: #selector(openConfig)), width: SettingsLayout.wideActionWidth)
         open.bezelStyle = .rounded
         open.font = .systemFont(ofSize: 11)
 
@@ -1602,7 +1576,7 @@ final class SettingsWindowController: NSWindowController {
         let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 12
+        stack.spacing = SettingsLayout.sectionSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         for view in views {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -1633,15 +1607,26 @@ final class SettingsWindowController: NSWindowController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 4),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -4),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: SettingsLayout.rowPadding),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -SettingsLayout.rowPadding),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: SettingsLayout.cardPadding),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -SettingsLayout.cardPadding),
         ])
         for row in rows {
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         return card
+    }
+
+    @discardableResult
+    private func styleActionButton(_ button: NSButton, width: CGFloat = SettingsLayout.actionWidth) -> NSButton {
+        button.bezelStyle = .rounded
+        button.controlSize = .regular
+        button.font = .systemFont(ofSize: 12, weight: .medium)
+        button.contentTintColor = Theme.accent
+        button.widthAnchor.constraint(equalToConstant: width).isActive = true
+        button.heightAnchor.constraint(equalToConstant: SettingsLayout.buttonHeight).isActive = true
+        return button
     }
 
     private func controlRow(_ title: String, _ control: NSView, caption captionText: String?) -> NSView {
@@ -1668,13 +1653,13 @@ final class SettingsWindowController: NSWindowController {
         control.trailingAnchor.constraint(equalTo: top.trailingAnchor).isActive = true
 
         guard let caption else {
-            top.heightAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
+            top.heightAnchor.constraint(greaterThanOrEqualToConstant: SettingsLayout.rowMinHeight).isActive = true
             let wrapper = NSView()
             wrapper.translatesAutoresizingMaskIntoConstraints = false
             wrapper.addSubview(top)
             NSLayoutConstraint.activate([
-                top.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 3),
-                top.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -3),
+                top.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: SettingsLayout.rowPadding),
+                top.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -SettingsLayout.rowPadding),
                 top.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
                 top.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
             ])
@@ -1685,10 +1670,10 @@ final class SettingsWindowController: NSWindowController {
         let column = NSStackView(views: [top, captionLabel])
         column.orientation = .vertical
         column.alignment = .leading
-        column.spacing = 5
+        column.spacing = SettingsLayout.captionSpacing
         column.translatesAutoresizingMaskIntoConstraints = false
         top.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-        column.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
+        column.edgeInsets = NSEdgeInsets(top: SettingsLayout.cardPadding / 2, left: 0, bottom: SettingsLayout.cardPadding / 2, right: 0)
         captionLabel.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         return column
     }
@@ -1772,6 +1757,7 @@ final class SettingsWindowController: NSWindowController {
         configure.isBordered = true
         configure.bezelStyle = .rounded
         configure.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
+        _ = styleActionButton(configure, width: SettingsLayout.compactWidth)
 
         let manageAccounts = ClosureButton(title: "账户管理") { [weak self] in
             self?.manageAccounts(for: id)
@@ -1781,6 +1767,7 @@ final class SettingsWindowController: NSWindowController {
         manageAccounts.identifier = NSUserInterfaceItemIdentifier(id)
         manageAccounts.setAccessibilityLabel("管理 \(style.shortName) 账户")
         manageAccounts.toolTip = "添加、编辑、删除或切换账户"
+        _ = styleActionButton(manageAccounts, width: SettingsLayout.actionWidth)
 
         if !autoCookie.isHidden { browserFallbackRows.append(controlRow(style.shortName, autoCookie, caption: nil)) }
         let actions: [NSView]
@@ -1795,6 +1782,7 @@ final class SettingsWindowController: NSWindowController {
                 }
             }
             source.toolTip = id == "doubao" ? "在屏幕录制权限中允许 Agent 额度读取豆包侧栏" : "在访达中显示额度文件"
+            _ = styleActionButton(source, width: SettingsLayout.actionWidth)
             actions = id == "doubao" ? [configure, source] : [source]
         }
         let row = NSStackView(views: [avatar, info, spacer, account, visibility] + actions)
@@ -1915,10 +1903,10 @@ final class SettingsWindowController: NSWindowController {
     }
 
     /// 仅供截图/回归：按名称切换设置页。
-    func showServicesPage() { selectPage(4) }
+    func showServicesPage() { selectPage(3) }
 
     func selectPageForDebug(_ name: String) {
-        let map = ["general": 7, "menubar": 1, "services": 4, "alerts": 2, "periods": 0, "colors": 3, "appearance": 0, "access": 5, "checkin": 6, "run": 7, "about": 8]
+        let map = ["general": 5, "menubar": 1, "services": 3, "alerts": 2, "periods": 0, "colors": 0, "appearance": 0, "access": 4, "checkin": 4, "run": 5, "about": 5]
         if let index = map[name] { selectPage(index) }
     }
 
@@ -1936,7 +1924,7 @@ final class SettingsWindowController: NSWindowController {
             button.selected = i == index
         }
         contentStack.layoutSubtreeIfNeeded()
-        if index == 1 || index == 4 { reloadOrder() }
+        if index == 1 || index == 3 { reloadOrder() }
 
 
         if ProcessInfo.processInfo.environment["AQB_LOG"] == "1" {
