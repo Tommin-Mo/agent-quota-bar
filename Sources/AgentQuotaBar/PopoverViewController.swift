@@ -42,6 +42,7 @@ final class QuotaPopoverViewController: NSViewController {
     private let refreshButton = HeaderIconButton(symbol: "arrow.clockwise")
     private let checkinButton = HeaderIconButton(symbol: "checkmark.circle")
     private let insightStack = NSStackView()
+    private var insightHeight: NSLayoutConstraint!
     private let costLabel = NSTextField(labelWithString: "")
     private let historyRow = NSStackView()
     private let historyCaptionLabel = NSTextField(labelWithString: "近 7 天")
@@ -119,10 +120,14 @@ final class QuotaPopoverViewController: NSViewController {
         root.frame = NSRect(x: 0, y: 0, width: 380, height: 520)
 
         titleLabel.stringValue = "额度概览"
-        titleLabel.font = Theme.headingFont(size: Theme.design == .claude ? 25 : 19, weight: .bold)
+        titleLabel.themeFont = { Theme.headingFont(size: Theme.design == .claude ? 25 : 19, weight: .bold) }
+        titleLabel.tracking = Theme.design == .original ? 0.2 : 0
+        titleLabel.refreshThemeFont()
         titleLabel.textColor = Theme.text
 
-        subtitleLabel.font = .systemFont(ofSize: 11)
+        subtitleLabel.themeFont = { Theme.bodyFont(size: 11, weight: .regular) }
+        subtitleLabel.tracking = Theme.design == .original ? 0.2 : 0
+        subtitleLabel.refreshThemeFont()
         subtitleLabel.textColor = Theme.secondary
         subtitleLabel.isHidden = true
         subtitleLabel.lineBreakMode = .byTruncatingTail
@@ -231,6 +236,8 @@ final class QuotaPopoverViewController: NSViewController {
         insightStack.translatesAutoresizingMaskIntoConstraints = false
         insightStack.addArrangedSubview(costLabel)
         insightStack.addArrangedSubview(historyRow)
+        insightHeight = insightStack.heightAnchor.constraint(equalToConstant: 0)
+        insightHeight.isActive = true
         costLabel.widthAnchor.constraint(equalTo: insightStack.widthAnchor).isActive = true
         historyRow.widthAnchor.constraint(equalTo: insightStack.widthAnchor).isActive = true
 
@@ -280,11 +287,11 @@ final class QuotaPopoverViewController: NSViewController {
         let inset = header.leadingAnchor.constraint(equalTo: masthead.leadingAnchor, constant: 2)
         headerInset = inset
         NSLayoutConstraint.activate([
-            masthead.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
+            masthead.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
             masthead.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
             masthead.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
-            header.topAnchor.constraint(equalTo: masthead.topAnchor, constant: 10),
-            header.bottomAnchor.constraint(equalTo: masthead.bottomAnchor, constant: -10),
+            header.topAnchor.constraint(equalTo: masthead.topAnchor, constant: 8),
+            header.bottomAnchor.constraint(equalTo: masthead.bottomAnchor, constant: -8),
             inset,
             header.trailingAnchor.constraint(equalTo: masthead.trailingAnchor, constant: -8),
 
@@ -292,7 +299,7 @@ final class QuotaPopoverViewController: NSViewController {
             insightStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             insightStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
 
-            rowsStack.topAnchor.constraint(equalTo: insightStack.bottomAnchor, constant: 6),
+            rowsStack.topAnchor.constraint(equalTo: masthead.bottomAnchor, constant: 2),
             rowsStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             rowsStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
 
@@ -371,6 +378,10 @@ final class QuotaPopoverViewController: NSViewController {
         sparkline.values = actual
         historyCaptionLabel.stringValue = resolved.caption
         historyRow.isHidden = true
+        // Cost/trend is optional; keeping an empty insight stack in the flow
+        // leaves a dead band between the header and the first service row.
+        insightHeight.constant = 0
+        insightStack.isHidden = true
     }
 
     /// 优先用外部注入的历史；未注入时先用 HistoryStore 的额度历史，再退回
@@ -935,7 +946,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: Theme.design == .glass ? 12 : 7),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: Theme.design == .glass ? 10 : 4),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.design == .glass ? 14 : 0),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: Theme.design == .glass ? -10 : 0),
         ])
