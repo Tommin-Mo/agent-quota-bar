@@ -735,7 +735,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         if let cost = entry.cost, cost > 0, let unit = entry.costCurrency {
             lines.append("花费 " + displayConsumption(cost, unit: unit))
         }
-        return lines.isEmpty && entry.hasQuotaSpend ? ["已使用"] : lines
+        return lines
     }
 
     static func currentStreak(activeDates: Set<String>, now: Date, calendar: Calendar = .current) -> Int {

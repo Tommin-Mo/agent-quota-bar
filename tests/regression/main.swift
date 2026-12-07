@@ -153,7 +153,7 @@ check(HistoryWindowController.consumptionLines(mixedUsage) == ["本周 3%"], "on
 mixedUsage.dailyTotals = ["周期：本周":0, "周期：5 小时":0, "周期：本月":0]
 check(HistoryWindowController.consumptionLines(mixedUsage) == ["0%"], "three unused windows produce one zero")
 mixedUsage.dailyTotals = ["个百分点":6]
-check(HistoryWindowController.consumptionLines(mixedUsage) == ["已使用"], "unscoped spend remains visible without inventing a percentage")
+check(HistoryWindowController.consumptionLines(mixedUsage).isEmpty, "unknown units never invent a generic 已使用 row")
 check(UsageLevel.forDay([mixedUsage, knownZero]) == .spent && UsageLevel.forDay([]) == .unrecorded && UsageLevel.forDay([knownZero]) == .none, "November 17: spending, no record and measured zero have distinct fills")
 mixedUsage.dailyTotals = ["个百分点":6, "周期：本周":6]
 mixedUsage.referenceWindow = "本周"
