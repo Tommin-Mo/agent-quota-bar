@@ -422,7 +422,7 @@ final class SettingsWindowController: NSWindowController {
 
         let saveBar = ThemedSurfaceView()
         saveBar.wantsLayer = true
-        saveBar.surfaceColor = Theme.background
+        saveBar.surfaceColor = .clear
         saveBar.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(saveBar)
 
@@ -441,9 +441,9 @@ final class SettingsWindowController: NSWindowController {
         let leading = toolbar.leadingAnchor.constraint(equalTo: container.leadingAnchor)
         let bottom = toolbar.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         toolbar.designLayout = { [weak toolbar] design in
-            top.constant = design == .glass ? 8 : 0
-            leading.constant = design == .glass ? 8 : 0
-            bottom.constant = design == .glass ? -12 : 0
+            top.constant = 8
+            leading.constant = 8
+            bottom.constant = -12
             toolbar?.layer?.cornerRadius = design == .glass ? 18 : 0
             toolbar?.surfaceColor = design == .claude ? Theme.background : Theme.sidebar
         }
@@ -631,7 +631,8 @@ final class SettingsWindowController: NSWindowController {
 
     private func pageHeader(_ title: String) -> NSView {
         let heading = label(title, size: 26, weight: .bold, color: Theme.text)
-        heading.font = Theme.headingFont(size: Theme.design == .claude ? 33 : 26, weight: .bold)
+        heading.font = Theme.headingFont(size: 26, weight: .bold)
+        heading.heightAnchor.constraint(equalToConstant: 34).isActive = true
         pageHeadings.append(heading)
         return heading
     }
@@ -655,10 +656,10 @@ final class SettingsWindowController: NSWindowController {
             section.trailingAnchor.constraint(equalTo: wrap.trailingAnchor), section.topAnchor.constraint(equalTo: wrap.topAnchor),
             section.bottomAnchor.constraint(equalTo: wrap.bottomAnchor)])
         wrap.designLayout = { [weak section] design in
-            section?.spacing = design == .claude ? 4 : 8
-            icon.isHidden = design == .claude
-            (caption as? ThemedLabel)?.applyRole(design == .claude ? Theme.accent : Theme.text)
-            caption.font = Theme.headingFont(size: design == .claude ? 16 : 15, weight: .semibold)
+            section?.spacing = 8
+            icon.isHidden = false
+            (caption as? ThemedLabel)?.applyRole(Theme.text)
+            caption.font = Theme.headingFont(size: 15, weight: .semibold)
         }
         return wrap
     }
@@ -1690,7 +1691,7 @@ final class SettingsWindowController: NSWindowController {
     private func providerRow(_ id: String) -> NSView {
         let style = ProviderStyles.style(for: id)
         let avatar = ProviderMarkView(provider: id, size: 24)
-        let nameSize: CGFloat = Theme.design == .original ? 16 : 14
+        let nameSize: CGFloat = 14
         let name = label(style.shortName, size: nameSize, weight: .semibold)
         name.font = Theme.providerFont(size: nameSize, weight: .semibold)
         name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
@@ -2116,7 +2117,7 @@ final class SettingsWindowController: NSWindowController {
         }
         window.appearance = NSApp.appearance
         Theme.refreshViews(content)
-        pageHeadings.forEach { $0.font = Theme.headingFont(size: Theme.design == .claude ? 33 : 26, weight: .bold) }
+        pageHeadings.forEach { $0.font = Theme.headingFont(size: 26, weight: .bold) }
         if let sheet = window.attachedSheet?.contentView { Theme.refreshViews(sheet) }
 
         // 这些控件保存的是静态 CGColor / 具体色，需要在外观切换后重新解析。
