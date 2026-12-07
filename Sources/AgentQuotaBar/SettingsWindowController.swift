@@ -288,6 +288,7 @@ final class SettingsWindowController: NSWindowController {
     private var pageViews: [NSView] = []
     private var navButtons: [SettingsTabButton] = []
     private var selectedPage = 0
+    private var lastBuiltTheme: DesignTheme?
     private var providerStatusViews: [String: (dot: ThemedSurfaceView, text: NSTextField)] = [:]
     private var visibilitySwitches: [String: AccentSwitch] = [:]
     private var checkinDetailStatusLabels: [String: NSTextField] = [:]
@@ -359,6 +360,7 @@ final class SettingsWindowController: NSWindowController {
         window.center()
         super.init(window: window)
         window.contentView = buildContent()
+        lastBuiltTheme = Theme.design
         window.autorecalculatesKeyViewLoop = true
         selectPage(selectedPage)
         loadValues()
@@ -377,6 +379,15 @@ final class SettingsWindowController: NSWindowController {
     // MARK: - 外壳
 
     private func buildContent() -> NSView {
+        pageHeadings.removeAll()
+        pageViews.removeAll()
+        colorWells.removeAll()
+        providerStatusViews.removeAll()
+        visibilitySwitches.removeAll()
+        checkinDetailStatusLabels.removeAll()
+        accountPopups.removeAll()
+        browserFallbackRows.removeAll()
+        serviceViews.removeAll()
         contentStack.arrangedSubviews.forEach {
             contentStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -460,14 +471,24 @@ final class SettingsWindowController: NSWindowController {
 
 
 
+        let appearance = appearancePanel()
         let menu = makeMenuBarPage()
         let alerts = makeAlertsPage()
         let services = makeServicesPage()
         let general = makeGeneralPage()
-        let groups = [composePage([menu[0], general[2]])] + alerts
-            + [composePage([services[0], menu[1]]), services[1], composePage(Array(general.prefix(2)))]
+        let groups = [
+            composePage([appearance]),
+            composePage(menu),
+            composePage([alerts[0]]),
+            composePage([alerts[1]]),
+            composePage([services[0]]),
+            composePage([services[1]]),
+            composePage([general[1]]),
+            composePage([general[0]]),
+            makeAboutPage()
+        ]
         pageViews = zip(Self.destinations, groups).map { destination, group in
-            composePage([pageHeader(destination.0), group])
+            composePage([pageHeader(destination.title), group])
         }
         for page in pageViews {
             page.identifier = NSUserInterfaceItemIdentifier("settings-page")
@@ -481,11 +502,22 @@ final class SettingsWindowController: NSWindowController {
         return container
     }
 
+    private struct SettingsDestination {
+        let title: String
+        let symbol: String
+        let group: String
+    }
+
     private static let destinations = [
-        ("菜单栏", "menubar.rectangle"),
-        ("低额度通知", "bell"), ("额度颜色", "paintpalette"),
-        ("服务与账户", "person.2"), ("本机接入", "lock.shield"),
-        ("运行与签到", "gearshape")
+        SettingsDestination(title: "外观", symbol: "circle.lefthalf.filled", group: "界面"),
+        SettingsDestination(title: "菜单栏", symbol: "menubar.rectangle", group: "界面"),
+        SettingsDestination(title: "低额度通知", symbol: "bell", group: "提醒"),
+        SettingsDestination(title: "额度颜色", symbol: "paintpalette", group: "提醒"),
+        SettingsDestination(title: "服务与账户", symbol: "person.2", group: "服务"),
+        SettingsDestination(title: "本机接入", symbol: "lock.shield", group: "服务"),
+        SettingsDestination(title: "签到", symbol: "calendar.badge.clock", group: "服务"),
+        SettingsDestination(title: "运行", symbol: "gearshape", group: "应用"),
+        SettingsDestination(title: "关于", symbol: "info.circle", group: "应用")
     ]
 
     private func buildSidebar(in bar: NSView) {
@@ -519,18 +551,22 @@ final class SettingsWindowController: NSWindowController {
         nav.translatesAutoresizingMaskIntoConstraints = false
         bar.addSubview(nav)
 
+        var previousGroup = ""
         for (index, item) in Self.destinations.enumerated() {
-            if let title = [0: "显示", 1: "提醒", 3: "服务", 5: "应用"][index] {
-                let heading = label(title, size: 12, weight: .semibold, color: Theme.secondary)
+            if item.group != previousGroup {
+                let heading = label(item.group, size: 12, weight: .semibold, color: Theme.secondary)
                 nav.addArrangedSubview(heading)
-                if index > 0 { nav.setCustomSpacing(13, after: navButtons[index - 1]) }
+                if index > 0, navButtons.indices.contains(index - 1) {
+                    nav.setCustomSpacing(13, after: navButtons[index - 1])
+                }
+                previousGroup = item.group
             }
-            let button = SettingsTabButton(title: item.0, symbol: item.1,
+            let button = SettingsTabButton(title: item.title, symbol: item.symbol,
                                        action: #selector(navTapped(_:)), target: self)
             button.tag = index
             button.keyEquivalent = String(index + 1)
             button.keyEquivalentModifierMask = .command
-            button.toolTip = item.0 + "（⌘" + String(index + 1) + "）"
+            button.toolTip = item.title + "（⌘" + String(index + 1) + "）"
             button.alignment = .left
             button.font = .systemFont(ofSize: 14, weight: .medium)
             button.imageHugsTitle = false
@@ -640,7 +676,8 @@ final class SettingsWindowController: NSWindowController {
         themePicker.nextKeyView = appearancePicker
         updateAppearanceChoices()
         return settingSection("界面外观", symbol: "circle.lefthalf.filled", rows: [
-            controlRow("主题", themePicker, caption: nil), controlRow("明暗", appearancePicker, caption: nil)
+            controlRow("主题", themePicker, caption: "主题会同时改变字体、卡片、图标与强调色；明暗只切换亮/暗外观。"),
+            controlRow("明暗", appearancePicker, caption: nil)
         ])
     }
 
@@ -762,7 +799,7 @@ final class SettingsWindowController: NSWindowController {
             controlRow("开机自启动", loginColumn, caption: nil),
         ])
 
-        return [preferencesGroup, automationGroup, appearancePanel()]
+        return [preferencesGroup, automationGroup]
     }
 
     private func makeCheckinPage() -> NSView {
@@ -1556,10 +1593,7 @@ final class SettingsWindowController: NSWindowController {
             separator(),
             controlRow("说明", credits, caption: nil),
         ])
-        return composePage([
-            pageHeader("关于"),
-            group,
-        ])
+        return composePage([group])
     }
 
     // MARK: - 组件
@@ -1881,10 +1915,10 @@ final class SettingsWindowController: NSWindowController {
     }
 
     /// 仅供截图/回归：按名称切换设置页。
-    func showServicesPage() { selectPage(3) }
+    func showServicesPage() { selectPage(4) }
 
     func selectPageForDebug(_ name: String) {
-        let map = ["general": 5, "menubar": 0, "services": 3, "alerts": 1, "periods": 0, "colors": 2, "appearance": 0, "access": 4, "checkin": 5]
+        let map = ["general": 7, "menubar": 1, "services": 4, "alerts": 2, "periods": 0, "colors": 3, "appearance": 0, "access": 5, "checkin": 6, "run": 7, "about": 8]
         if let index = map[name] { selectPage(index) }
     }
 
@@ -1902,7 +1936,7 @@ final class SettingsWindowController: NSWindowController {
             button.selected = i == index
         }
         contentStack.layoutSubtreeIfNeeded()
-        if index == 3 { reloadOrder() }
+        if index == 1 || index == 4 { reloadOrder() }
 
 
         if ProcessInfo.processInfo.environment["AQB_LOG"] == "1" {
@@ -2069,10 +2103,29 @@ final class SettingsWindowController: NSWindowController {
         }
     }
 
-    /// 外观变化时原地刷新颜色，不再重建 contentView / 重新 loadValues，
-    /// 以免丢掉未保存的输入、first responder、滚动位置，也避免复用控件上累积约束。
+    /// Theme changes rebuild the settings surface. Light/dark changes only
+    /// refresh resolved colors; a new theme replaces type, radii, surfaces and
+    /// tinted controls together so no stale color or font survives.
+    private func rebuildForTheme() {
+        guard let window else { return }
+        let page = selectedPage
+        window.contentView = buildContent()
+        lastBuiltTheme = Theme.design
+        suppressDirty = true
+        loadValues()
+        suppressDirty = false
+        updateProviderStatuses(service.snapshot)
+        reloadAccounts()
+        selectPage(min(page, pageViews.count - 1))
+    }
+
     func reloadForAppearance() {
         guard let window, let content = window.contentView else { return }
+        if lastBuiltTheme != Theme.design, window.isVisible {
+            lastBuiltTheme = Theme.design
+            rebuildForTheme()
+            return
+        }
         window.appearance = NSApp.appearance
         Theme.refreshViews(content)
         pageHeadings.forEach { $0.font = Theme.headingFont(size: Theme.design == .claude ? 33 : 26, weight: .bold) }

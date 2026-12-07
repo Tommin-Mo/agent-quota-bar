@@ -675,16 +675,16 @@ check(proxy2.isHidden && ConfigStore().string("proxy") == "off", "off mode saves
 pickProxyMode(0)
 check(ConfigStore().string("proxy") == "auto", "system proxy restores existing configuration format")
 let tabs = settingsViews.compactMap { $0 as? SettingsTabButton }
-check(tabs.map(\.keyEquivalent) == (1...6).map(String.init) && tabs.allSatisfy { $0.keyEquivalentModifierMask.contains(.command) }, "six settings pages have command-number shortcuts")
-if let win = settings2.window, let serviceTab = tabs.first(where: { $0.title == "菜单栏" }),
+check(tabs.map(\.keyEquivalent) == (1...9).map(String.init) && tabs.allSatisfy { $0.keyEquivalentModifierMask.contains(.command) }, "nine settings pages have command-number shortcuts")
+if let win = settings2.window, let serviceTab = tabs.first(where: { $0.title == "外观" }),
    let jump = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                timestamp: 0, windowNumber: win.windowNumber, context: nil,
                                characters: "1", charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18) {
     win.makeKeyAndOrderFront(nil)
     let handled = win.performKeyEquivalent(with: jump)
-    check(handled && serviceTab.selected, "command-one opens the menu bar page through the window")
-    tabs.first(where: { $0.title == "运行与签到" })?.performClick(nil)
-    check(tabs.first(where: { $0.title == "运行与签到" })?.selected == true, "clicking General restores its page")
+    check(handled && serviceTab.selected, "command-one opens the appearance page through the window")
+    tabs.first(where: { $0.title == "运行" })?.performClick(nil)
+    check(tabs.first(where: { $0.title == "运行" })?.selected == true, "clicking General restores its page")
     win.orderOut(nil)
 }
 let appearance = settingsViews.compactMap { $0 as? NSSegmentedControl }.first { $0.accessibilityLabel() == "明暗外观" }!
@@ -719,6 +719,22 @@ for (index, mode) in ["system", "light", "dark"].enumerated().reversed() {
               "design and brightness restore independently: " + theme.title + "/" + mode)
     }
 }
+do {
+    let live = SettingsWindowController(service: service, checkin: CheckinService(service: service),
+                                        onSaved: {}, onOpenSetup: { _ in },
+                                        onAppearanceChanged: {}, onCheckin: {})
+    live.window?.makeKeyAndOrderFront(nil)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    let before = live.window?.contentView
+    let saved = Theme.design
+    Theme.design = saved == .claude ? .original : .claude
+    live.reloadForAppearance()
+    let rebuilt = live.window?.contentView
+    check(before !== nil && rebuilt !== nil && (before !== rebuilt || !live.window!.isVisible),
+          "a live theme change rebuilds the settings surface instead of leaving stale colors")
+    Theme.design = saved
+    live.window?.orderOut(nil)
+}
 check(DesignTheme(setting: "") == .original && DesignTheme(setting: "future-theme") == .original, "missing and unsupported themes use the original design")
 let permissionLabel = settingsViews.compactMap { $0 as? ThemedLabel }.first { $0.accessibilityLabel() == "通知权限状态" }!
 settings2.selectPageForDebug("alerts")
@@ -752,7 +768,7 @@ for _ in 0..<10 {
         stablePages = stablePages && settings2.window!.frame == initialFrame && tab.selected
     }
 }
-check(!unneededScroll, "all six standard settings pages fit the visible height")
+check(!unneededScroll, "all nine standard settings pages fit the visible height")
 let viewport = settingsViews.first { $0.identifier?.rawValue == "settings-content" }!
 for design in DesignTheme.allCases {
     Theme.design = design
