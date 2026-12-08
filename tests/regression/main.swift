@@ -66,6 +66,36 @@ for (i, pair) in [(100.0,100.0),(60.0,90.0),(100.0,80.0)].enumerated() {
 }
 let ledger = periodLedger.latest(provider:"opencode")
 check(ledger?.dailyTotals?["周期：5 小时"] == 40 && ledger?.dailyTotals?["周期：本周"] == 20 && ledger?.activity == 2, "independent period denominators through reset")
+
+
+// A stale Codex baseline from the old max() rule must not freeze a whole day at 0%.
+let repairURL = URL(fileURLWithPath: fixture).deletingLastPathComponent().appendingPathComponent("codex-repair/config.json")
+let repairStore = HistoryStore(configURL: repairURL)
+let repairCalendar = Calendar.current
+let repairYesterday = HistoryStore.dayKey(repairCalendar.date(byAdding: .day, value: -1, to: start)!, calendar: repairCalendar)
+let repairToday = HistoryStore.dayKey(start, calendar: repairCalendar)
+let repairProvider = provider("codex", [window("本周", 30)])
+var priorCodex = UsageHistoryEntry(date: repairYesterday, provider: "codex")
+priorCodex.identity = repairProvider.identity
+priorCodex.updatedAt = ISO8601DateFormatter.flexible.string(from: start.addingTimeInterval(-86400))
+priorCodex.remainingPercent = 70
+priorCodex.usedPercent = 30
+priorCodex.windows = ["本周": 100]
+priorCodex.referenceWindow = "本周"
+priorCodex.dailyTotals = ["周期：本周": 0]
+var pinnedCodex = UsageHistoryEntry(date: repairToday, provider: "codex")
+pinnedCodex.identity = repairProvider.identity
+pinnedCodex.updatedAt = ISO8601DateFormatter.flexible.string(from: start.addingTimeInterval(-3600))
+pinnedCodex.remainingPercent = 29
+pinnedCodex.usedPercent = 71
+pinnedCodex.windows = ["本周": 100]
+pinnedCodex.referenceWindow = "本周"
+pinnedCodex.dailyTotals = ["周期：本周": 0]
+try! FileManager.default.createDirectory(at: repairStore.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+try! JSONEncoder().encode([priorCodex, pinnedCodex]).write(to: repairStore.fileURL)
+_ = repairStore.record(snapshot: snap([repairProvider], 0), now: start)
+check(repairStore.latest(provider: "codex")?.dailyTotals?["周期：本周"] == 40,
+      "stale Codex baseline re-seeds from yesterday and records today's 40 percent")
 check(NotificationService.quotaAlert(for:provider("opencode",[credit("$0","USD")]),percentLimit:20) != nil, "Zen exhaustion without configured credit line")
 let secondaryAlert = provider("opencode", [window("5 小时",90),window("本周",10),window("本月",80)])
 check(NotificationService.quotaAlert(for:secondaryAlert,percentLimit:20)?.1.contains("本周剩 10%") == true, "notification names limiting window")

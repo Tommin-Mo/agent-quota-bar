@@ -51,12 +51,12 @@ final class HistoryStore {
             guard let date = FlexibleDateParser.date(from: stamp), Self.dayKey(date) == today,
                   entry.updatedAt.flatMap(FlexibleDateParser.date(from:)).map({ $0 < date }) ?? true else { continue }
             let hadSnapshot = entry.updatedAt != nil
+            let previousDay = entries
+                .filter({ $0.provider == provider.id && $0.date < today })
+                .max(by: { $0.date < $1.date })
             // 跨天第一帧不能从空基线开始，否则 00:00 到第一次刷新之间的
             // 消耗会被永久吞掉（Codex 最典型：前一天 99%，第二天首帧 0% 记成未使用）。
-            if !hadSnapshot,
-               let previous = entries
-                .filter({ $0.provider == provider.id && $0.date < today })
-                .max(by: { $0.date < $1.date }) {
+            if !hadSnapshot, let previous = previousDay {
                 entry.windows = previous.windows
                 entry.windowEnds = previous.windowEnds
                 entry.balance = previous.balance
@@ -66,6 +66,16 @@ final class HistoryStore {
                 entry.balanceUnit = previous.balanceUnit
                 entry.openingBalances = previous.openingBalances
                 if entry.identity == nil { entry.identity = previous.identity }
+                // Codex windows can carry a stale monotonic baseline from the
+                // old max() rule. Seed from the previous day's actual usage
+                // instead of copying that pinned value.
+                if provider.id == "codex",
+                   let reference = entry.referenceWindow,
+                   let priorUsed = previous.usedPercent {
+                    var seeded = entry.windows ?? [:]
+                    seeded[reference] = priorUsed
+                    entry.windows = seeded
+                }
             }
             let sameAccount = entry.identity == provider.identity
             if !hadSnapshot && entry.openingBalances == nil && entry.dailyTotals == nil && entry.dailyDelta == nil { entry.openingBalances = [:] }
@@ -117,6 +127,20 @@ final class HistoryStore {
                 deltas.append((balanceUnit, max(0, previous - balance)))
             }
             let codex = provider.id == "codex"
+            // Heal an existing same-day Codex entry that was written by the
+            // old pinned baseline. If its baseline sits above its own observed
+            // usage and the day has no totals yet, rebuild it from yesterday's
+            // reading so today's consumption is not permanently zero.
+            if codex,
+               (entry.dailyTotals?.values.reduce(0, +) ?? 0) == 0,
+               let reference = entry.referenceWindow,
+               let currentUsed = currentWindows[reference],
+               let previousUsed = previousDay?.usedPercent,
+               let pinned = entry.windows?[reference],
+               pinned > (entry.usedPercent ?? currentUsed) + 1,
+               currentUsed > previousUsed {
+                entry.windows?[reference] = previousUsed
+            }
             var baselines = codex ? entry.windows ?? [:] : currentWindows
             var ends = codex ? entry.windowEnds ?? [:] : [:]
             for metric in provider.metrics {
