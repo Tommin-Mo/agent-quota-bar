@@ -573,7 +573,17 @@ final class SettingsWindowController: NSWindowController {
         let settingsHeading = label("设置", size: 12, weight: .semibold, color: Theme.secondary)
         nav.addArrangedSubview(settingsHeading)
         nav.setCustomSpacing(8, after: settingsHeading)
+        var previousGroup = ""
         for (index, item) in Self.destinations.enumerated() {
+            if item.group != previousGroup {
+                if index > 0, let last = nav.arrangedSubviews.last {
+                    nav.setCustomSpacing(14, after: last)
+                }
+                let groupLabel = label(item.group, size: 11, weight: .semibold, color: Theme.tertiary)
+                nav.addArrangedSubview(groupLabel)
+                nav.setCustomSpacing(4, after: groupLabel)
+                previousGroup = item.group
+            }
             let button = SettingsTabButton(title: item.title, symbol: item.symbol,
                                        action: #selector(navTapped(_:)), target: self)
             button.tag = index
@@ -652,12 +662,19 @@ final class SettingsWindowController: NSWindowController {
         return row
     }
 
-    private func settingSection(_ title: String, symbol: String, rows: [NSView]) -> NSView {
+    private func settingSection(_ title: String, symbol: String, description: String? = nil, rows: [NSView]) -> NSView {
         let caption = label(title, size: 15, weight: .semibold)
         let heading = NSStackView(views: [caption, NSView()])
         heading.spacing = 8
         let card = groupCard(rows)
-        let section = NSStackView(views: [heading, card])
+        var sectionViews: [NSView] = [heading]
+        if let description, !description.isEmpty {
+            let caption = wrappingLabel(description, size: 11.5, color: Theme.secondary, width: 640)
+            caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            sectionViews.append(caption)
+        }
+        sectionViews.append(card)
+        let section = NSStackView(views: sectionViews)
         section.orientation = .vertical
         section.alignment = .leading
         section.spacing = 8
@@ -1103,20 +1120,6 @@ final class SettingsWindowController: NSWindowController {
         accountHeading.trailingAnchor.constraint(equalTo: tableHeader.trailingAnchor).isActive = true
         let local = wrappingLabel(service.config.url.path, size: 12, color: Theme.secondary, width: 320)
         local.toolTip = service.config.url.path
-        let privacy = wrappingLabel("OpenCode 和 WorkBuddy 可在本机登录态失效时读取浏览器 Cookie。首次使用可能需要钥匙串授权。", size: 12, color: Theme.secondary, width: 320)
-
-        func insetText(_ field: NSTextField) -> NSView {
-            let row = NSView()
-            row.addSubview(field)
-            field.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                field.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-                field.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-                field.topAnchor.constraint(equalTo: row.topAnchor, constant: 8),
-                field.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -8)
-            ])
-            return row
-        }
 
         let directory = ClosureButton(title: "接入目录…") { [weak self] in
             guard let self else { return }
@@ -1140,7 +1143,7 @@ final class SettingsWindowController: NSWindowController {
         displayHeading = visibilityHeading
         alignServiceHeading()
         return [table, composePage([
-            settingSection("浏览器授权", symbol: "lock", rows: [insetText(privacy)] + browserFallbackRows),
+            settingSection("浏览器授权", symbol: "lock", description: "OpenCode 和 WorkBuddy 可在本机登录态失效时读取浏览器 Cookie。首次使用可能需要钥匙串授权。", rows: browserFallbackRows),
             settingSection("本机配置文件", symbol: "doc", rows: [localConfigRow(local)])
         ])]
     }
@@ -1224,12 +1227,12 @@ final class SettingsWindowController: NSWindowController {
             well.action = #selector(colorChanged(_:))
             well.setAccessibilityLabel(["充足颜色", "警戒颜色", "危险颜色"][index])
             well.translatesAutoresizingMaskIntoConstraints = false
-            well.widthAnchor.constraint(equalToConstant: 44).isActive = true
-            well.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            well.widthAnchor.constraint(equalToConstant: 30).isActive = true
+            well.heightAnchor.constraint(equalToConstant: 22).isActive = true
             well.wantsLayer = true
-            well.layer?.cornerRadius = 6
-            well.layer?.borderWidth = 1
-            well.layer?.borderColor = NSColor.separatorColor.cgColor
+            well.layer?.cornerRadius = 5
+            well.layer?.borderWidth = 0.5
+            well.layer?.borderColor = Theme.separator.cgColor
             well.toolTip = "点按更换" + ["充足", "警戒", "危险"][index] + "颜色"
             well.setAccessibilityHelp("点按更换颜色")
             colorWells.append(well)
