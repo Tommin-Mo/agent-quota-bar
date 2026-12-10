@@ -1983,15 +1983,6 @@ final class SettingsWindowController: NSWindowController {
         loginStatusLabel.textColor = LaunchAtLogin.requiresApproval ? Theme.warning : Theme.tertiary
     }
 
-    private static func displayPlan(_ plan: String) -> String {
-        switch plan.lowercased() {
-        case "prolite": return "Pro Lite"
-        case "pro": return "Pro"
-        case "free": return "免费"
-        default: return plan
-        }
-    }
-
     func updateProviderStatuses(_ snapshot: QuotaSnapshot?) {
         rebuildServiceList()
         for id in providerOrder {
@@ -2011,7 +2002,7 @@ final class SettingsWindowController: NSWindowController {
             }
             switch provider.status {
             case "ok":
-                views.text.stringValue = provider.plan.map { "已连接 · \(Self.displayPlan($0))" } ?? "已连接"
+                views.text.stringValue = provider.plan.map { "已连接 · \(ProviderPlanLabel.label($0) ?? $0)" } ?? "已连接"
                 views.text.textColor = Theme.secondary
                 views.dot.surfaceColor = QuotaStyle.healthyColor
             case "warn":

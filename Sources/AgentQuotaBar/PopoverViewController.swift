@@ -1417,15 +1417,6 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
     }
 
     /// 去掉 “赠金 ¥0.00 ·” 这类没有参考价值的零值片段，避免底部一行被零占据。
-    private static func displayPlan(_ plan: String) -> String {
-        switch plan.lowercased() {
-        case "prolite": return "Pro Lite"
-        case "pro": return "Pro"
-        case "free": return "免费"
-        default: return plan
-        }
-    }
-
     private func compactDetail(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         let parts = text

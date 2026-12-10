@@ -173,16 +173,10 @@ extension ProviderStatus {
 
     var displayPlan: String? {
         guard let plan, !plan.isEmpty else { return nil }
-        switch plan.lowercased() {
-        case "prolite": return "Pro Lite"
-        case "pro": return "Pro"
-        case "plus": return "Plus"
-        case "free": return "免费"
-        default: return plan
-        }
+        return ProviderPlanLabel.label(plan)
     }
 
-    /// 额度健康只看剩余/余额阈值；连接状态单独由 connection 表达。
+/// 额度健康只看剩余/余额阈值；连接状态单独由 connection 表达。
     var health: QuotaSeverity {
         guard let metric = riskMetric else { return .neutral }
         if let p = metric.remainingPercent { return QuotaSeverity.from(remaining: p) }
@@ -206,5 +200,31 @@ extension ProviderStatus {
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 0
         return formatter.string(from: NSNumber(value: number)) ?? text
+    }
+}
+
+enum ProviderPlanLabel {
+    static func label(_ raw: String) -> String? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "": return nil
+        case "unknown": return nil
+        case "free": return "免费"
+        case "go": return "Go"
+        case "plus": return "Plus"
+        case "prolite": return "Pro 100"
+        case "pro": return "Pro 200"
+        case "promax": return "Pro 500"
+        case "team", "self_serve_business_usage_based": return "Business"
+        case "self_serve_business_prolite": return "Business Premium"
+        case "edu": return "Edu"
+        case "edu_plus": return "Edu Plus"
+        case "edu_pro": return "Edu Pro"
+        case "business", "ent26": return "Enterprise"
+        case let plan where plan.hasPrefix("enterprise"): return "Enterprise"
+        default:
+            return raw.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == " " })
+                .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+                .joined(separator: " ")
+        }
     }
 }

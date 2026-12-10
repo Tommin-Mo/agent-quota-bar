@@ -26,6 +26,12 @@ func snap(_ providers: [ProviderStatus], _ offset: Double = 0) -> QuotaSnapshot 
     return QuotaSnapshot(schema: 1, updatedAt: stamp, sampledAt: stamp, providers: providers)
 }
 let codex = provider("codex", [window("5 小时", 85), window("本周", 100)])
+let planSamples = [
+    ("prolite", "Pro 100"), ("pro", "Pro 200"), ("promax", "Pro 500"),
+    ("plus", "Plus"), ("team", "Business"), ("business", "Enterprise"),
+]
+check(planSamples.allSatisfy { provider("codex", [window("本周", 50)], ["plan": $0.0]).displayPlan == $0.1 },
+      "Codex plan labels follow the current ChatGPT plan names")
 check(codex.displayPrimaryValue == "85%" && snap([provider("codex", [window("5 小时", 85), window("本周", 100)])]).menuBarItem(for: "codex")?.value == "85", "Codex uses the smallest window")
 check(DoubaoQuota.amount(in: "3,020入") == 3020 && DoubaoQuota.amount(in: "0 ↗") == 0, "Doubao sidebar quota handles grouped values and real zero")
 for invalid in ["", "3,02", "1.001", "12%", "3,020 次", "-2", "3 020", "2.50"] {
