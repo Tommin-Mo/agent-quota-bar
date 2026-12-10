@@ -32,6 +32,18 @@ let planSamples = [
 ]
 check(planSamples.allSatisfy { provider("codex", [window("本周", 50)], ["plan": $0.0]).displayPlan == $0.1 },
       "Codex plan labels follow the current ChatGPT plan names")
+
+let paceNow = Date(timeIntervalSince1970: 1_800_000_000)
+func paceMetric(used: Double) -> QuotaMetric? {
+    var raw = window("本周", 100 - used)
+    raw["resetAt"] = (paceNow.timeIntervalSince1970 + 5 * 86400) * 1000
+    raw["windowSeconds"] = 7 * 86400
+    return provider("codex", [raw]).primaryMetric
+}
+check(QuotaPace.evaluate(metric: paceMetric(used: 10), sampledAt: nil, now: paceNow)?.status == .behind,
+      "pace is behind when 10 percent is used after 28 percent of the week")
+check(QuotaPace.evaluate(metric: paceMetric(used: 80), sampledAt: nil, now: paceNow)?.status == .fast,
+      "pace is fast when 80 percent is used after 28 percent of the week")
 check(codex.displayPrimaryValue == "85%" && snap([provider("codex", [window("5 小时", 85), window("本周", 100)])]).menuBarItem(for: "codex")?.value == "85", "Codex uses the smallest window")
 check(DoubaoQuota.amount(in: "3,020入") == 3020 && DoubaoQuota.amount(in: "0 ↗") == 0, "Doubao sidebar quota handles grouped values and real zero")
 for invalid in ["", "3,02", "1.001", "12%", "3,020 次", "-2", "3 020", "2.50"] {

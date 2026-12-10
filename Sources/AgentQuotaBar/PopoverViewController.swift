@@ -970,12 +970,26 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         statusDot.setAccessibilityElement(true)
         statusDot.setAccessibilityRole(.image)
         statusDot.setAccessibilityLabel(statusDot.toolTip)
+        let headline = provider.primaryMetric
+        let pace = QuotaPace.evaluate(metric: headline, sampledAt: provider.sampledAt)
         let nameRow = NSStackView(views: [name, statusDot])
         nameRow.orientation = .horizontal
         nameRow.spacing = 5
         nameRow.alignment = .centerY
         if let plan = provider.displayPlan {
             nameRow.addArrangedSubview(label(plan, size: 10, color: Theme.tertiary))
+        }
+        if let pace {
+            let color: NSColor
+            switch pace.status {
+            case .behind, .onPace: color = Theme.secondary
+            case .ahead: color = Theme.warning
+            case .fast: color = Theme.danger
+            }
+            let paceLabel = label(pace.status.title, size: 10, weight: .medium, color: color)
+            paceLabel.setAccessibilityLabel("消耗节奏：\(pace.status.title)")
+            paceLabel.toolTip = "已用 \(Int(pace.usedPercent.rounded()))% · 周期已过 \(Int(pace.elapsedPercent.rounded()))%"
+            nameRow.addArrangedSubview(paceLabel)
         }
         if provider.id == "trae" || provider.id == "workbuddy" {
             if checkinDone {
@@ -1029,7 +1043,6 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         let subText = provider.quotaSubtitle
         // Panel and menu bar share the smallest quota window. "额度优先"
         // remains the separate worst-metric mode.
-        let headline = provider.primaryMetric
         let ink = headline?.remainingPercent.map { $0 > QuotaStyle.warningPercent ? Theme.text : QuotaSeverity.from(remaining: $0).color } ?? valueColor(provider)
         let valueSize = Theme.valueSize
         let value = label(headline.map(provider.valueText) ?? provider.displayPrimaryValue, size: valueSize, weight: .semibold, color: ink, monospaced: false)
@@ -1074,7 +1087,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
 
         var captions: [String] = []
         if headline?.kind != "percent", let unit = provider.unitSuffix { captions.append(unit) }
-        if let headline, headline.kind == "percent", let reset = headline.detail, !reset.isEmpty {
+        if let headline, headline.kind == "percent", (headline.usedPercent ?? 0) > 0, let reset = headline.detail, !reset.isEmpty {
             // "已用尽" is already on the left and 0% is already red; keep the
             // right caption to the one thing it adds: when the window resets.
             captions.append(reset.replacingOccurrences(of: "已达上限 · ", with: ""))

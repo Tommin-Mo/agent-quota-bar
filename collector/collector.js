@@ -594,17 +594,19 @@ function percentText(value) {
   return String(Math.round(value));
 }
 
-function percentMetric(label, usedPercent, resetAt, extraDetail) {
+function percentMetric(label, usedPercent, resetAt, extraDetail, windowSeconds) {
   const used = Math.min(100, Math.max(0, Number(usedPercent) || 0));
   const detailParts = [];
   if (extraDetail) detailParts.push(extraDetail);
-  if (resetAt) detailParts.push(fmtReset(resetAt));
+  // 100% 未用量时上游会返回一个占位 reset_at；不要显示假倒计时。
+  if (resetAt && used > 0) detailParts.push(fmtReset(resetAt));
   return {
     label,
     kind: 'percent',
     usedPercent: used,
     remainingPercent: Math.max(0, 100 - used),
     resetAt: resetAt || null,
+    windowSeconds: windowSeconds || null,
     detail: detailParts.join(' · '),
   };
 }
@@ -652,7 +654,8 @@ function codexWindows(rateLimit, additionalRateLimits = null, codeReviewRateLimi
       finalLabel,
       num(window.used_percent),
       num(window.reset_at) ? num(window.reset_at) * 1000 : null,
-      extraDetail
+      extraDetail,
+      num(window.limit_window_seconds)
     ));
   }
 
@@ -685,6 +688,42 @@ function codexWindows(rateLimit, additionalRateLimits = null, codeReviewRateLimi
   }
   return metrics;
 }
+/**
+ * Codex 存下的重置次数。单独的端点，失败只返回 null，不影响额度本身。
+ * 返回最早到期日；不过期的券排在最后。
+ */
+function queryCodexResetCredits(token, accountId) {
+  const res = http('https://chatgpt.com/backend-api/wham/rate-limit-reset-credits', {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'chatgpt-account-id': accountId || '',
+      'User-Agent': 'codex-cli',
+      Accept: 'application/json',
+      'OpenAI-Beta': 'codex-1',
+    },
+    timeout: 8,
+  });
+  if (res.status !== 200 || !res.json) return null;
+  const now = Date.now();
+  const credits = Array.isArray(res.json.credits) ? res.json.credits : [];
+  const expiries = credits
+    .filter((credit) => credit && credit.status === 'available')
+    .map((credit) => {
+      if (!credit.expires_at) return null;
+      const ts = Date.parse(String(credit.expires_at));
+      return Number.isNaN(ts) || ts <= now ? undefined : ts;
+    })
+    .filter((value) => value !== undefined)
+    .sort((a, b) => (a === null ? 1 : b === null ? -1 : a - b));
+  const count = credits.filter((credit) => credit && credit.status === 'available').length;
+  if (!count) {
+    const fallback = num(res.json.available_count);
+    if (fallback > 0) return { count: fallback, earliest: null };
+    return { count: 0, earliest: null };
+  }
+  return { count, earliest: expiries.find((value) => typeof value === 'number') || null };
+}
+
 function collectCodex(cfg = {}) {
   const expandPath = (value) => {
     if (value === '~') return HOME;
@@ -734,17 +773,24 @@ function collectCodex(cfg = {}) {
 
   const credits = j.credits || {};
   const balance = num(credits.balance);
-  // 0 也要显示：Codex Plus 的第三块通常是 credits（积分余额），
-  // 隐藏 0 会让用户误以为我们只保留了周窗口。
-  if (balance !== undefined) {
+  // 0 Credit 没有信息量，隐藏；有余额或无限时才占一行。
+  if (balance !== undefined && (balance > 0 || credits.unlimited)) {
     metrics.push(
       textMetric('积分余额', credits.unlimited ? '无限' : String(round(balance, 0)),
-        credits.unlimited ? 'unlimited credits' : '')
+        credits.unlimited ? 'unlimited credits' : '额度用完后扣减')
     );
   }
-  const resetCredits = num(j.rate_limit_reset_credits && j.rate_limit_reset_credits.available_count);
+  const resetInfo = queryCodexResetCredits(token, accountId);
+  const resetCredits = resetInfo && resetInfo.count > 0
+    ? resetInfo.count
+    : num(j.rate_limit_reset_credits && j.rate_limit_reset_credits.available_count);
   if (resetCredits !== undefined && resetCredits > 0) {
-    metrics.push(textMetric('重置券', String(round(resetCredits, 0)), '可用于重置额度窗口'));
+    let detail = '可用于重置额度窗口';
+    if (resetInfo && resetInfo.earliest) {
+      const date = new Date(resetInfo.earliest);
+      detail += ` · 最早 ${date.getMonth() + 1}/${date.getDate()} 到期`;
+    }
+    metrics.push(textMetric('重置券', String(round(resetCredits, 0)), detail));
   }
   if (!metrics.length) {
     return failed('codex', 'Codex', '用量接口没有返回可识别的窗口');

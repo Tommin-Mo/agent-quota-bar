@@ -71,6 +71,7 @@ struct QuotaMetric: Codable, Identifiable {
     let usedPercent: Double?
     let remainingPercent: Double?
     let resetAt: Double?
+    let windowSeconds: Double?
     let currency: String?
     let headlineValue: String?
     enum Value: Codable {

@@ -154,6 +154,9 @@ extension ProviderStatus {
     }
 
     var quotaSubtitle: String {
+        if status == "error" {
+            return error ?? detail ?? "查询失败"
+        }
         if let raw = subscriptionUntil,
            let date = ISO8601DateFormatter.flexible.date(from: raw)
             ?? ISO8601DateFormatter().date(from: raw) {
