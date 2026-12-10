@@ -14,6 +14,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private let selectedDate = ThemedLabel(labelWithString: "")
     private let weekdayLabel = ThemedLabel(labelWithString: "")
     private let coverageLabel = ThemedLabel(labelWithString: "")
+    private let usageLabel = ThemedLabel(labelWithString: "")
     private var cardBottom: NSLayoutConstraint!
     private weak var statusRow: NSStackView?
     private var entriesForDay: [String: [UsageHistoryEntry]] = [:]
@@ -201,9 +202,12 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         weekdayLabel.textColor = Theme.secondary
         coverageLabel.font = .systemFont(ofSize: 12)
         coverageLabel.textColor = Theme.secondary
+        usageLabel.font = .systemFont(ofSize: 11)
+        usageLabel.textColor = Theme.tertiary
+        usageLabel.isHidden = true
         let dateLine = row([selectedDate, weekdayLabel, NSView()], spacing: 9)
         let detailsHeader = row([coverageLabel, NSView(), backButton], spacing: 4)
-        let headings = column([dateLine, detailsHeader], spacing: 5)
+        let headings = column([dateLine, detailsHeader, usageLabel], spacing: 5)
         headings.alignment = .width
         headings.setContentHuggingPriority(.required, for: .vertical)
         headings.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -582,6 +586,25 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
 
     private var showsZeroServices = false
 
+    private func loadUsage(day: String) {
+        let requested = day
+        usageLabel.isHidden = true
+        LocalUsageStore.shared.summary(for: day) { [weak self] summary in
+            guard let self, self.selectedDay == requested else { return }
+            guard !summary.isEmpty else { self.usageLabel.isHidden = true; return }
+            var parts = ["Token " + LocalUsageStore.tokenText(summary.tokens)]
+            if let cost = summary.hasCost ? summary.costUSD : nil {
+                parts.append("成本 " + String(format: "$%.2f", cost))
+            }
+            if !summary.models.isEmpty {
+                parts.append(summary.models.sorted().prefix(2).joined(separator: " / "))
+            }
+            self.usageLabel.stringValue = parts.joined(separator: " · ")
+            self.usageLabel.toolTip = "输入 \(summary.inputTokens) · 输出 \(summary.outputTokens) · 缓存 \(summary.cachedTokens)"
+            self.usageLabel.isHidden = false
+        }
+    }
+
     @objc private func showDay(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, let date = Self.dateFormatter.date(from: key) else { return }
         let changed = !selectedDay.isEmpty && selectedDay != key
@@ -593,6 +616,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         let records = entriesForDay[key] ?? []
         coverageLabel.stringValue = consumptionSummary(records) ?? ""
         coverageLabel.isHidden = coverageLabel.stringValue.isEmpty
+        loadUsage(day: key)
         coverageLabel.superview?.isHidden = coverageLabel.isHidden && backButton.isHidden
         let displayed = records.filter { !Self.consumptionLines($0).isEmpty }
         if displayed.isEmpty {

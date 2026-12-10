@@ -832,6 +832,100 @@ function collectCodex(cfg = {}) {
   });
 }
 
+
+// ---------------------------------------------------------------- Claude
+
+function claudeCredential(cfg = {}) {
+  const manual = String(cfg.token || process.env.CLAUDE_CODE_OAUTH_TOKEN || '').trim();
+  if (manual) return { token: manual, plan: null };
+  const readJSON = (raw) => {
+    try {
+      const parsed = JSON.parse(raw);
+      const oauth = parsed.claudeAiOauth || parsed['claude.ai_oauth'] || parsed;
+      const token = oauth.accessToken || oauth.access_token || oauth.token;
+      if (!token) return null;
+      return { token: String(token), plan: oauth.subscriptionType || oauth.subscription_type || null };
+    } catch { return null; }
+  };
+  if (process.platform === 'darwin') {
+    try {
+      const raw = execFileSync('/usr/bin/security', [
+        'find-generic-password', '-s', 'Claude Code-credentials', '-w'
+      ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      const found = readJSON(raw);
+      if (found) return found;
+    } catch {}
+  }
+  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
+  const file = path.join(dir, '.credentials.json');
+  try {
+    return readJSON(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function collectClaude(cfg = {}) {
+  const credential = claudeCredential(cfg);
+  if (!credential?.token) {
+    return unconfigured('claude', 'Claude', '未找到 Claude Code 登录态，请先运行 claude 登录');
+  }
+  const res = http('https://api.anthropic.com/api/oauth/usage', {
+    headers: {
+      Authorization: `Bearer ${credential.token}`,
+      'anthropic-beta': 'oauth-2025-04-20',
+      Accept: 'application/json',
+      'User-Agent': 'claude-code/2.0.0',
+    },
+    timeout: 15,
+  });
+  if (res.status === 401 || res.status === 403) {
+    return failed('claude', 'Claude', 'Claude 登录态已过期，请重新运行 claude 登录');
+  }
+  if (res.status !== 200 || !res.json) {
+    return failed('claude', 'Claude', `Claude 用量接口 HTTP ${res.status}`);
+  }
+  const body = res.json;
+  const labels = {
+    five_hour: ['5 小时', 5 * 3600],
+    seven_day: ['本周', 7 * 86400],
+    seven_day_opus: ['本周 Opus', 7 * 86400],
+    seven_day_sonnet: ['本周 Sonnet', 7 * 86400],
+    seven_day_fable: ['本周 Fable', 7 * 86400],
+  };
+  const metrics = [];
+  const seen = new Set();
+  for (const [key, [label, seconds]] of Object.entries(labels)) {
+    const window = body[key];
+    const used = num(window && window.utilization);
+    if (!window || used === undefined) continue;
+    const reset = window.resets_at ? Date.parse(window.resets_at) : null;
+    metrics.push(percentMetric(label, used, Number.isNaN(reset) ? null : reset, '', seconds));
+    seen.add(key);
+  }
+  if (Array.isArray(body.limits)) {
+    for (const limit of body.limits) {
+      if (!limit || limit.kind !== 'weekly_scoped' || limit.group !== 'weekly') continue;
+      if (limit.scope && limit.scope.surface) continue;
+      const model = limit.scope && limit.scope.model && limit.scope.model.display_name;
+      const label = String(model || '').trim();
+      if (!label || seen.has('scoped:' + label)) continue;
+      const used = num(limit.percent);
+      if (used === undefined) continue;
+      const reset = limit.resets_at ? Date.parse(limit.resets_at) : null;
+      metrics.push(percentMetric('本周 ' + label, used, Number.isNaN(reset) ? null : reset, '', 7 * 86400));
+      seen.add('scoped:' + label);
+    }
+  }
+  if (!metrics.length) return failed('claude', 'Claude', 'Claude 用量接口没有返回可识别的窗口');
+  const plan = credential.plan || body.plan_type || body.subscription_type || null;
+  return provider('claude', 'Claude', 'ok', metrics, {
+    plan,
+    detail: 'Claude 订阅额度',
+    headline: metrics[0] ? `${percentText(metrics[0].remainingPercent)}%` : '',
+  });
+}
+
 // ---------------------------------------------------------------- DeepSeek
 
 /**
@@ -2171,6 +2265,7 @@ function collectDoubao(cfg = {}) {
 }
 
 const COLLECTORS = {
+  claude: collectClaude,
   codex: collectCodex,
   deepseek: collectDeepSeek,
   opencode: collectOpenCodeWithCost,
@@ -2180,6 +2275,7 @@ const COLLECTORS = {
 };
 
 const NAMES = {
+  claude: 'Claude',
   codex: 'Codex',
   deepseek: 'DeepSeek',
   opencode: 'OpenCode',

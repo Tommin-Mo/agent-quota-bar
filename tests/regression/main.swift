@@ -44,6 +44,27 @@ check(QuotaPace.evaluate(metric: paceMetric(used: 10), sampledAt: nil, now: pace
       "pace is behind when 10 percent is used after 28 percent of the week")
 check(QuotaPace.evaluate(metric: paceMetric(used: 80), sampledAt: nil, now: paceNow)?.status == .fast,
       "pace is fast when 80 percent is used after 28 percent of the week")
+
+let usageHome = URL(fileURLWithPath: fixture).deletingLastPathComponent().appendingPathComponent("usage-home")
+let usageDay = "2026-12-10"
+let usageDir = usageHome.appendingPathComponent(".codex/sessions/2026/12/10")
+try! FileManager.default.createDirectory(at: usageDir, withIntermediateDirectories: true)
+let usageLines = [
+    #"{"type":"thread_settings_applied","payload":{"thread_settings":{"model":"gpt-test"}}}"#,
+    #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"total_tokens":1100}}}}"#,
+    #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"output_tokens":50,"total_tokens":550}}}}"#,
+]
+try! (usageLines.joined(separator: "\n") + "\n").write(to: usageDir.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
+let localUsage = LocalUsageStore(home: usageHome).summarySync(for: usageDay)
+check(localUsage.tokens == 1650 && localUsage.inputTokens == 1500 && localUsage.outputTokens == 150 && localUsage.cachedTokens == 200 && localUsage.models.contains("gpt-test"),
+      "local Codex token usage is summed from per-request token events")
+
+let backupFile = usageHome.appendingPathComponent("state.json")
+try! #"{"a":1}"#.write(to: backupFile, atomically: true, encoding: .utf8)
+let firstBackup = FileBackup.backupBeforeWrite(backupFile)
+let secondBackup = FileBackup.backupBeforeWrite(backupFile)
+check(firstBackup != nil && FileManager.default.fileExists(atPath: firstBackup!.path) && secondBackup == nil,
+      "writes create one throttled backup copy")
 check(codex.displayPrimaryValue == "85%" && snap([provider("codex", [window("5 小时", 85), window("本周", 100)])]).menuBarItem(for: "codex")?.value == "85", "Codex uses the smallest window")
 check(DoubaoQuota.amount(in: "3,020入") == 3020 && DoubaoQuota.amount(in: "0 ↗") == 0, "Doubao sidebar quota handles grouped values and real zero")
 for invalid in ["", "3,02", "1.001", "12%", "3,020 次", "-2", "3 020", "2.50"] {
@@ -259,7 +280,7 @@ for mode in [NSAppearance.Name.aqua, .darkAqua] {
               let ink = image.contentTintColor else { return nil }
         return QuotaStyle.hex(ink.resolvedForAppearance())
     }
-    check(logos.count == 6 && Set(logos) == [expected], "six theSVG marks share theme ink in " + mode.rawValue)
+    check(logos.count == ProviderRegistry.ids.count && Set(logos) == [expected], "every built-in mark shares theme ink in " + mode.rawValue)
     NSApp.appearance = previous
 }
 var brandMasks = Set<Data>()
@@ -872,7 +893,7 @@ submitNumber(warn, "2")
 check(QuotaStyle.warningPercent == 2 && Double(danger.stringValue) == 1, "warning and danger boundaries stay ordered")
 let configureNames = settingsViews.compactMap { $0 as? NSButton }.filter { $0.title == "配置…" }.compactMap { $0.accessibilityLabel() }
 check(settingsViews.compactMap { $0 as? NSButton }.filter { $0.title == "配置…" }.allSatisfy { $0.isBordered && $0.fittingSize.height >= 24 }, "service configuration actions have a visible target at least 24 pt high")
-check(Set(configureNames).count == 6, "six configuration buttons identify their service")
+check(Set(configureNames).count == ProviderRegistry.ids.count, "every service configuration button identifies its provider")
 let dateButtons = views(historyRoot).compactMap { $0 as? NSButton }.filter { $0.isEnabled && $0.identifier?.rawValue.hasPrefix(String(todayKey.prefix(7))) == true }
 if dateButtons.count > 1 {
     for day in dateButtons.suffix(2) { _ = day.sendAction(day.action,to:day.target) }

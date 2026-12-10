@@ -28,6 +28,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private var style: ProviderStyle { ProviderStyles.style(for: providerID) }
 
     private let openURLs: [String: String] = [
+        "claude": "https://claude.ai/",
         "deepseek": "https://platform.deepseek.com/api_keys",
         "opencode": "https://opencode.ai/auth",
         "workbuddy": "https://www.workbuddy.cn/login/",
@@ -129,6 +130,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     private func headerSubtitle() -> String {
         switch providerID {
+        case "claude": return "自动读取 Claude Code 登录态"
         case "deepseek": return "API Key · 查询账户余额"
         case "workbuddy": return "积分余额 · 自动读取"
         case "opencode": return "Go 订阅用量，或 Zen 预付余额"
@@ -192,6 +194,10 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         var rows: [NSView] = []
 
         switch providerID {
+        case "claude":
+            rows.append(fieldGroup(title: "Access Token（可选）", key: "providers.claude.token",
+                                   placeholder: "默认自动读取本机 Claude Code 登录态", secure: true))
+            rows.append(wrappingLabel("优先读取 macOS 钥匙串中的 Claude Code 凭据；没有时读取 ~/.claude/.credentials.json。也可在这里手动粘贴 OAuth access token。", size: 10.5, color: Theme.tertiary, width: 450))
         case "deepseek":
             rows.append(fieldGroup(title: "API Key", key: "providers.deepseek.apiKey",
                                    placeholder: "sk-...", secure: true))
@@ -547,6 +553,8 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     private func actionDescription() -> String {
         switch providerID {
+        case "claude":
+            return "自动读取本机 Claude Code 登录态；也可以手动粘贴 OAuth Access Token。"
         case "deepseek":
             return "在 DeepSeek 开放平台创建一个 API key，粘贴到下方即可查询余额。"
         case "workbuddy":
@@ -562,6 +570,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     private func primaryActionTitle() -> String {
         switch providerID {
+        case "claude": return "打开 Claude"
         case "deepseek": return "打开 API Keys 页面"
         case "workbuddy": return "打开 WorkBuddy"
         case "opencode": return startZen ? "登录并自动获取" : "打开 opencode.ai"
@@ -572,6 +581,8 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     private func automaticDescription() -> String {
         switch providerID {
+        case "claude":
+            return "Claude Code 使用 OAuth 登录态。优先读取 macOS 钥匙串中的 Claude Code 凭据，其次读取 ~/.claude/.credentials.json。"
         case "codex":
             return "Codex 使用 OAuth 登录态，不使用 API Key。可导入 ~/.codex/auth.json，或复制命令运行 codex login 重新登录。"
         case "trae":
@@ -676,6 +687,8 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
             return "Go 订阅：在 opencode.ai 创建 API Key 填入。\nZen 余额：登录 opencode.ai 后点「登录并自动获取」。"
         case "doubao":
             return doubaoManualSteps()
+        case "claude":
+            return "自动读取 Claude Code 登录态；过期后运行 claude 重新登录。"
         case "codex":
             return "自动读取 ~/.codex/auth.json；过期后打开 ChatGPT 重登。"
         case "trae":
@@ -708,6 +721,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         }
         let key: String
         switch providerID {
+        case "claude": key = "providers.claude.token"
         case "deepseek": key = "providers.deepseek.apiKey"
         case "workbuddy": key = "providers.workbuddy.token"
         case "doubao": key = "providers.doubao.cookie"

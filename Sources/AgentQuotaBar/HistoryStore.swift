@@ -335,6 +335,7 @@ final class HistoryStore {
                 withIntermediateDirectories: true
             )
             let data = try JSONEncoder().encode(persisted)
+            FileBackup.backupBeforeWrite(fileURL)
             try FileWriteLock.writeAtomically(data, to: fileURL)
             return true
         } catch {

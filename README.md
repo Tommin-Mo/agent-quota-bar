@@ -1,6 +1,6 @@
 # AgentQuotaBar
 
-macOS 菜单栏小工具：**OpenCode / Codex / WorkBuddy / Trae / DeepSeek / 豆包及本地接入的 Agent** 的剩余额度，一眼看完。
+macOS 菜单栏小工具：**Claude / Codex / OpenCode / WorkBuddy / Trae / DeepSeek / 豆包及本地接入的 Agent** 的剩余额度，一眼看完。
 原生 AppKit + 零依赖 Node collector，登录态复用本机已有凭据。按源码分发、需要本机构建，没有内置自动更新。
 
 ## 菜单栏
@@ -39,6 +39,7 @@ macOS 菜单栏小工具：**OpenCode / Codex / WorkBuddy / Trae / DeepSeek / �
 
 | Provider | 菜单栏/面板 | 数据来源 | 需要手动配置 |
 | --- | --- | --- | --- |
+| Claude / Claude Code | 5 小时 / 本周剩余 % + 重置 | macOS 钥匙串或 `~/.claude/.credentials.json` → 官方 usage 接口 | 否，可手动填 Token |
 | Codex / ChatGPT | 本周剩余 % + 重置 | `~/.codex/auth.json` → 官方 usage 接口 | 否 |
 | DeepSeek | 余额（¥） | 官方余额接口 | API Key |
 | OpenCode | Zen 余额（$）或 Go 的 5h/周/月 | Console Cookie（可 opt-in 从 Chrome 导入），或 Go API Key | 二选一 |
@@ -191,7 +192,7 @@ OpenCode 的 Zen 余额同理：内置浏览器登录后自动抓 `__Host-consol
 
 - 设置 → 服务：某家配置了多于一个账号时才显示账户下拉；切换会调用 `AccountStore.activate`，把选中账号的凭据镜像回扁平字段，兼容只读扁平配置的 collector，然后立即刷新。
 - 当前 UI 支持**新增/编辑/删除/切换**；CLI 的 `accounts` 只读展示、不写入。设置页切换账号时会把凭据镜像到扁平字段，collector 直接生效。
-- 凭据字段按 provider：Codex `authPath/codexHome`、DeepSeek `apiKey`、OpenCode `apiKey/cookie/workspaceId`、Trae `edition`、WorkBuddy `token/uid`。
+- 凭据字段按 provider：Claude `token`、Codex `authPath/codexHome`、DeepSeek `apiKey`、OpenCode `apiKey/cookie/workspaceId`、Trae `edition`、WorkBuddy `token/uid`。
 - 同一时间只有一个活动账号，不能同时查询多个账号额度；`scripts/quota accounts` 只输出标签、账号标识和已填字段名，不会输出凭据值。
 
 ### 成本口径
@@ -201,13 +202,14 @@ OpenCode 的 Zen 余额同理：内置浏览器登录后自动抓 `__Host-consol
 - **OpenCode**：读本机 `~/.local/share/opencode/opencode.db` 的 `session_message`（优先）或 `session_v2`，汇总今日/近 7 天成本（USD）和 token；`providers.opencode.costEnabled=false` 可关闭，`AGENT_QUOTA_OPENCODE_DB` 可指定别的库。数据库不存在或不可读时，输出里就没有 `cost` 字段。
 - **DeepSeek**：相邻两次余额的下降额累加；充值 / 赠金上涨不计。
 - **Trae / WorkBuddy**：累计 consumed 计数器 − 当天 0 点基线；签到 +100、套餐重置不计入。
-- **Codex**：没有成本数据，只显示百分比窗口。
+- **Codex**：没有成本数据，只显示百分比窗口；历史日期详情会额外显示从本地 session 汇总的 Token 数。
 - 采样：App 运行时由 App 自己刷新；App 关闭后由 `com.agentquota.usage` 每 5 分钟采样。跨天自动清空，只保留“今天”。
 - 参考值，不保证和账单一致；对账请以各家控制台为准。
 
 ### 历史
 
 - App 每次成功拿到数据后（含单家定向刷新）会写 `~/.config/agent-quota/history.json`（600）：每个 provider 每天一条，保留最近 **35 天**，字段包括 `date / provider / usedPercent / remainingPercent / balance / consumed / cost / tokens / status / account / plan / updatedAt`；历史日历按当日消耗比例分档（0、大于 0 至不足 10%、10% 至不足 30%、30% 及以上）。订阅使用当天首次确定的周期，积分和余额使用当天首次有效余额作分母。整体取可计算服务的等权平均，确认的零消耗也计入。无法换算的服务保留原始明细，OpenCode 成本行直接读本地库。
+- 日期详情会读取本机 Codex session 和 OpenCode 数据库，显示当天的 Token / 成本摘要；本地没有记录时不占位。
 - `last-snapshot.json` 是离线缓存，不是历史；`usage.json` 只保留当天消费。
 - CLI 兜底：App 没运行时，可用 `scripts/quota history --record` 把当天成本写到独立的 `history/YYYY-MM-DD.json`（与 `history.json` 不共用目录），再用 `scripts/quota history` 一并查看。
 
@@ -229,8 +231,9 @@ OpenCode 的 Zen 余额同理：内置浏览器登录后自动抓 `__Host-consol
 - **界面**：外观页把主题、明暗、额度颜色和警戒线放在一起；菜单栏页负责显示方式、图标大小和服务顺序。
 - **提醒**：低额度通知负责通知权限和每家服务的提醒线。
 - **服务**：服务与账户负责可见性、账户管理和本地接入；接入与签到负责浏览器授权、本机文件与自动签到。
-- **应用**：运行与关于合并刷新、代理、开机自启、配置文件和说明。
-- **应用**包括运行与连接、自动签到。
+- **应用**：运行与关于合并刷新、代理、开机自启、配置文件、自动备份、端点测速和安装诊断。
+- 设置写入使用临时文件 + `F_FULLFSYNC` + rename；写入前按小时节流备份，保留最近 20 份。
+- CC Switch 的源码审查与取舍见 [docs/cc-switch-feature-audit.md](docs/cc-switch-feature-audit.md)。
 - 面板右上角也直接有 **明暗切换**，不用进设置。
 
 ## 配置格式

@@ -21,6 +21,10 @@ enum ProviderRegistry {
             nativeAppBundleIDs: ["com.openai.codex"],
             supportsSubscription: true, supportsCost: true, supportsMultipleAccounts: true),
         ProviderDescriptor(
+            id: "claude", shortName: "Claude",
+            nativeAppBundleIDs: ["com.anthropic.claudefordesktop"],
+            supportsSubscription: true, supportsCost: true, supportsMultipleAccounts: false),
+        ProviderDescriptor(
             id: "opencode", shortName: "OpenCode",
             nativeAppBundleIDs: ["ai.opencode.desktop"],
             supportsSubscription: false, supportsCost: true, supportsMultipleAccounts: true),

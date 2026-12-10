@@ -11,7 +11,7 @@ final class ConfigStore {
         "refreshSeconds": 300,
         "menuBarMode": "auto",
         "menuBarIconScale": 1.43,
-        "providerOrder": ["codex", "deepseek", "opencode", "trae", "workbuddy"],
+        "providerOrder": ["claude", "codex", "deepseek", "opencode", "trae", "workbuddy"],
         "hiddenProviders": [],
         "appearance": "system",
         "style": [
@@ -48,6 +48,7 @@ final class ConfigStore {
             "keychainAccount": "",
         ],
         "providers": [
+            "claude": ["enabled": true, "token": ""],
             "codex": ["enabled": true],
             "deepseek": ["enabled": true, "apiKey": ""],
             "opencode": [
@@ -194,6 +195,7 @@ final class ConfigStore {
         }
 
         let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+        FileBackup.backupBeforeWrite(url)
         try FileWriteLock.writeAtomically(data, to: url)
         values = merged
         dirtyKeys.removeAll()

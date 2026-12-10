@@ -281,6 +281,10 @@ final class SettingsWindowController: NSWindowController {
     private let scaleSlider = NSSlider()
     private let scaleLabel = NSTextField(labelWithString: "125%")
     private let hintLabel = NSTextField(labelWithString: "")
+    private let endpointStatusLabel = NSTextField(labelWithString: "")
+    private let installStatusLabel = NSTextField(labelWithString: "")
+    private let probeButton = NSButton(title: "测速", target: nil, action: nil)
+    private let installCheckButton = NSButton(title: "检查", target: nil, action: nil)
     private var suppressDirty = true
     private let themePicker = AppearanceSegments()
     private var pageHeadings: [NSTextField] = []
@@ -1560,10 +1564,51 @@ final class SettingsWindowController: NSWindowController {
         let config = service.config.url.path
         let path = label(config, size: 11, color: Theme.secondary)
         path.lineBreakMode = .byTruncatingMiddle
+        path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let open = styleActionButton(NSButton(title: "打开配置文件…", target: self, action: #selector(openConfig)), width: SettingsLayout.wideActionWidth)
         open.bezelStyle = .rounded
         open.font = .systemFont(ofSize: 11)
+
+        let backupPath = FileBackup.directory(for: ConfigStore.defaultURL)
+        let backup = label(backupPath.path, size: 11, color: Theme.secondary)
+        backup.lineBreakMode = .byTruncatingMiddle
+        backup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let revealBackup = styleActionButton(NSButton(title: "在访达中显示", target: self, action: #selector(revealBackups)), width: SettingsLayout.wideActionWidth)
+        let backupControl = NSStackView(views: [backup, revealBackup])
+        backupControl.orientation = .horizontal
+        backupControl.alignment = .centerY
+        backupControl.spacing = 8
+
+        endpointStatusLabel.font = .systemFont(ofSize: 10)
+        endpointStatusLabel.textColor = Theme.tertiary
+        endpointStatusLabel.lineBreakMode = .byTruncatingTail
+        endpointStatusLabel.maximumNumberOfLines = 2
+        endpointStatusLabel.stringValue = "未测试"
+        endpointStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        probeButton.target = self
+        probeButton.action = #selector(runEndpointProbe)
+        _ = styleActionButton(probeButton, width: SettingsLayout.actionWidth)
+        let endpointControl = NSStackView(views: [endpointStatusLabel, probeButton])
+        endpointControl.orientation = .horizontal
+        endpointControl.alignment = .centerY
+        endpointControl.spacing = 8
+        endpointControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        installStatusLabel.font = .systemFont(ofSize: 10)
+        installStatusLabel.textColor = Theme.tertiary
+        installStatusLabel.lineBreakMode = .byTruncatingTail
+        installStatusLabel.maximumNumberOfLines = 2
+        installStatusLabel.stringValue = "未检查"
+        installStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        installCheckButton.target = self
+        installCheckButton.action = #selector(runInstallCheck)
+        _ = styleActionButton(installCheckButton, width: SettingsLayout.actionWidth)
+        let installControl = NSStackView(views: [installStatusLabel, installCheckButton])
+        installControl.orientation = .horizontal
+        installControl.alignment = .centerY
+        installControl.spacing = 8
+        installControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let credits = label("simple-icons (CC0)", size: 10, color: Theme.tertiary)
         credits.lineBreakMode = .byWordWrapping
@@ -1572,11 +1617,55 @@ final class SettingsWindowController: NSWindowController {
         let group = groupCard([
             controlRow("配置文件", path, caption: nil),
             separator(),
-            controlRow("诊断", open, caption: nil),
+            controlRow("自动备份", backupControl, caption: "每次写入前原子替换；备份保留最近 20 份。"),
+            separator(),
+            controlRow("端点连通性", endpointControl, caption: nil),
+            separator(),
+            controlRow("安装诊断", installControl, caption: nil),
             separator(),
             controlRow("说明", credits, caption: nil),
         ])
         return composePage([group])
+    }
+
+    @objc private func revealBackups() {
+        let directory = FileBackup.directory(for: ConfigStore.defaultURL)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(directory)
+    }
+
+    @objc private func runEndpointProbe() {
+        probeButton.isEnabled = false
+        endpointStatusLabel.stringValue = "测试中…"
+        endpointStatusLabel.textColor = Theme.secondary
+        DiagnosticsService.probe { [weak self] results in
+            guard let self else { return }
+            self.probeButton.isEnabled = true
+            let reachable = results.filter { $0.reachable }
+            let slow = reachable.compactMap { $0.milliseconds }.max() ?? 0
+            let failed = results.filter { !$0.reachable }.map { $0.name }
+            if failed.isEmpty {
+                self.endpointStatusLabel.stringValue = "\(reachable.count)/\(results.count) 可达 · 最慢 \(slow)ms"
+                self.endpointStatusLabel.textColor = Theme.secondary
+            } else {
+                self.endpointStatusLabel.stringValue = "\(reachable.count)/\(results.count) 可达 · 失败：\(failed.joined(separator: "、"))"
+                self.endpointStatusLabel.textColor = Theme.warning
+            }
+            self.endpointStatusLabel.toolTip = results.map { "\($0.name) \($0.milliseconds.map { "\($0)ms" } ?? "不可达")" }.joined(separator: "\n")
+        }
+    }
+
+    @objc private func runInstallCheck() {
+        installCheckButton.isEnabled = false
+        installStatusLabel.stringValue = "检查中…"
+        installStatusLabel.textColor = Theme.secondary
+        DiagnosticsService.inspectInstall { [weak self] report in
+            guard let self else { return }
+            self.installCheckButton.isEnabled = true
+            self.installStatusLabel.stringValue = report.summary
+            self.installStatusLabel.textColor = report.duplicateApps.isEmpty ? Theme.secondary : Theme.warning
+            self.installStatusLabel.toolTip = "App：\(report.appPath)\n备份：\(report.backupPath)\nCollector：\(report.collectorPath)"
+        }
     }
 
     // MARK: - 组件
@@ -1633,6 +1722,14 @@ final class SettingsWindowController: NSWindowController {
         button.controlSize = .regular
         button.font = .systemFont(ofSize: 12, weight: .medium)
         button.contentTintColor = Theme.accent
+        // Rebuilt settings pages reuse a few buttons; replace fixed dimensions
+        // instead of stacking duplicate constraints on the same view.
+        for constraint in button.constraints where
+            constraint.firstItem === button &&
+            (constraint.firstAttribute == .width || constraint.firstAttribute == .height) &&
+            constraint.relation == .equal {
+            constraint.isActive = false
+        }
         button.widthAnchor.constraint(equalToConstant: width).isActive = true
         button.heightAnchor.constraint(equalToConstant: SettingsLayout.buttonHeight).isActive = true
         return button
@@ -1792,7 +1889,7 @@ final class SettingsWindowController: NSWindowController {
             }
             source.toolTip = id == "doubao" ? "在屏幕录制权限中允许 Agent 额度读取豆包侧栏" : "在访达中显示额度文件"
             _ = styleActionButton(source, width: SettingsLayout.actionWidth)
-            actions = id == "doubao" ? [configure, source] : [source]
+            actions = id == "claude" ? [configure] : (id == "doubao" ? [configure, source] : [source])
         }
         let row = NSStackView(views: [avatar, info, spacer, account, visibility] + actions)
         row.orientation = .horizontal
