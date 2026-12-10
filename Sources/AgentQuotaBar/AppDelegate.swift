@@ -854,13 +854,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showQuotaPanel(at: point, on: clicked)
             } else { closePopover() }
         } else {
-            // 打开面板时如果数据已经超过一个刷新周期，补一次；避免只能手动点“立即刷新”。
-            if service.snapshot == nil
-                || (service.snapshot?.updatedDate.map {
-                    Date().timeIntervalSince($0) > TimeInterval(service.config.refreshSeconds)
-                } ?? true) {
-                scheduler.refreshNow()
-            }
+            // Always reconcile when the panel opens. A cached reset countdown
+            // can otherwise look hours off from the Codex account page even
+            // though the background timer is nominally still running.
+            scheduler.refreshNow()
             showPopover()
         }
     }
