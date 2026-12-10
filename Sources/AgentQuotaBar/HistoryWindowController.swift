@@ -18,6 +18,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private var cardBottom: NSLayoutConstraint!
     private weak var statusRow: NSStackView?
     private var entriesForDay: [String: [UsageHistoryEntry]] = [:]
+    private var usageByDay: [String: LocalUsageSummary] = [:]
+    private var cellsByDay: [String: HistoryDayCell] = [:]
     private var ratingPopover: NSPopover?
     private let currentLabel = ThemedLabel(labelWithString: "")
     private let calendarStack = MonthGrid()
@@ -29,6 +31,9 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private let scopeButton = NSButton()
     private var dayButtons: [HistoryDayCell] = []
     private let legendRow = NSStackView()
+    private var localUsageProviders: Set<String> {
+        providerID == "all" ? ["codex", "opencode"] : [providerID]
+    }
     private var providerID: String
     private var visibleIDs: [String] {
         let config = ConfigStore()
@@ -365,6 +370,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             legendRow.addArrangedSubview(item)
         }
         legendRow.addArrangedSubview(row([swatch(.spent, size: 10), label("已使用", size: 11, color: Theme.secondary)], spacing: 4))
+        legendRow.addArrangedSubview(label("下方数字 = Token", size: 9, color: Theme.tertiary))
         let info = NSButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)!, target: self, action: #selector(explainRating(_:)))
         info.isBordered = false
         info.contentTintColor = Theme.accent
@@ -525,6 +531,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         statusRow?.isHidden = currentLabel.stringValue.isEmpty
         cardBottom.constant = currentLabel.stringValue.isEmpty ? -14 : -38
         entriesForDay.removeAll(keepingCapacity: true)
+        usageByDay.removeAll(keepingCapacity: true)
+        cellsByDay.removeAll(keepingCapacity: true)
         let focusedDay = window?.firstResponder as? HistoryDayCell
 
 
@@ -552,6 +560,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             let tip = key + "\n" + (details.isEmpty ? "当天没有用量记录" : details.joined(separator: "\n"))
             let cell = HistoryDayCell(day: day, level: level, tooltip: available ? tip : nil, isToday: calendar.isDateInToday(date))
             cell.identifier = NSUserInterfaceItemIdentifier(key)
+            cellsByDay[key] = cell
             let accessibleDay = [key, !available ? "不可选" : level.title, calendar.isDateInToday(date) ? "今天" : ""]
             cell.setAccessibilityLabel(accessibleDay.filter { !$0.isEmpty }.joined(separator: "，"))
             cell.setAccessibilityHelp(available ? "选择日期，查看当日明细" : nil)
@@ -564,6 +573,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         while cells.count % 7 != 0 { cells.append(HistoryDayCell(day: nil, level: .unrecorded, tooltip: nil)) }
 
         dayButtons = cells.filter(\.isEnabled)
+        loadLocalUsage(for: Array(cellsByDay.keys))
         for (index, cell) in dayButtons.enumerated() {
             cell.onMove = { [weak self] delta in
                 guard let self, self.dayButtons.indices.contains(index + delta) else { return }
@@ -585,6 +595,16 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private var showsZeroServices = false
+
+    private func loadLocalUsage(for days: [String]) {
+        for day in days {
+            LocalUsageStore.shared.summary(for: day, providers: localUsageProviders) { [weak self] summary in
+                guard let self, let cell = self.cellsByDay[day] else { return }
+                self.usageByDay[day] = summary
+                cell.applyUsage(summary)
+            }
+        }
+    }
 
     private func loadUsage(day: String) {
         let requested = day
@@ -884,6 +904,7 @@ private final class HistoryDayCell: NSButton {
     var onMove: ((Int) -> Void)?
     var selectedDate = false { didSet { applyStyle(); setAccessibilitySelected(selectedDate) } }
     private let number = ThemedLabel(labelWithString: "")
+    private let tokenLabel = ThemedLabel(labelWithString: "")
     private let todayMark = ThemedSurfaceView()
     private let level: UsageLevel
     init(day: Int?, level: UsageLevel, tooltip: String?, isToday: Bool = false) {
@@ -907,7 +928,19 @@ private final class HistoryDayCell: NSButton {
             number.translatesAutoresizingMaskIntoConstraints = false
             addSubview(number)
             number.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
-            number.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+            number.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -4).isActive = true
+
+            tokenLabel.stringValue = ""
+            tokenLabel.alignment = .center
+            tokenLabel.font = .monospacedDigitSystemFont(ofSize: 8, weight: .medium)
+            tokenLabel.setAccessibilityElement(false)
+            tokenLabel.translatesAutoresizingMaskIntoConstraints = false
+            tokenLabel.isHidden = true
+            addSubview(tokenLabel)
+            NSLayoutConstraint.activate([
+                tokenLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+                tokenLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+            ])
         }
         if isToday {
             todayMark.wantsLayer = true
@@ -921,6 +954,19 @@ private final class HistoryDayCell: NSButton {
         applyStyle()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    func applyUsage(_ summary: LocalUsageSummary) {
+        guard !summary.isEmpty else { tokenLabel.isHidden = true; todayMark.isHidden = false; return }
+        tokenLabel.stringValue = LocalUsageStore.tokenText(summary.tokens)
+        tokenLabel.isHidden = summary.tokens <= 0
+        todayMark.isHidden = !tokenLabel.isHidden
+        var tip = toolTip ?? ""
+        if !tip.isEmpty { tip += "\n" }
+        tip += "Token \(summary.tokens)"
+        if summary.hasCost { tip += String(format: " · 成本 $%.2f", summary.costUSD) }
+        toolTip = tip
+        setAccessibilityHelp(tip)
+    }
 
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyStyle() }
     override var acceptsFirstResponder: Bool { isEnabled && !number.stringValue.isEmpty }
@@ -942,6 +988,7 @@ private final class HistoryDayCell: NSButton {
         number.font = .monospacedDigitSystemFont(ofSize: 14, weight: selectedDate || (level != .unrecorded && level != .none) ? .semibold : .regular)
         let strongFillText = Theme.dynamic(.white, Theme.hex(0x102921))
         number.textColor = level == .dark ? strongFillText : Theme.text
+        tokenLabel.textColor = level == .dark ? strongFillText.withAlphaComponent(0.86) : Theme.secondary
         todayMark.surfaceColor = level == .dark ? strongFillText : Theme.accent
     }
 }

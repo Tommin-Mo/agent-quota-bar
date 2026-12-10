@@ -25,13 +25,14 @@ final class LocalUsageStore {
         self.home = home
     }
 
-    func summary(for day: String, completion: @escaping (LocalUsageSummary) -> Void) {
-        if let cached = cache[day] { completion(cached); return }
+    func summary(for day: String, providers: Set<String> = ["codex", "opencode"], completion: @escaping (LocalUsageSummary) -> Void) {
+        let key = day + "|" + providers.sorted().joined(separator: ",")
+        if let cached = cache[key] { completion(cached); return }
         queue.async { [weak self] in
             guard let self else { return }
-            let result = self.scan(day: day)
+            let result = self.scan(day: day, providers: providers)
             DispatchQueue.main.async {
-                self.cache[day] = result
+                self.cache[key] = result
                 completion(result)
             }
         }
@@ -39,12 +40,14 @@ final class LocalUsageStore {
 
     func invalidate() { queue.async { [weak self] in self?.cache.removeAll() } }
 
-    func summarySync(for day: String) -> LocalUsageSummary { scan(day: day) }
+    func summarySync(for day: String, providers: Set<String> = ["codex", "opencode"]) -> LocalUsageSummary {
+        scan(day: day, providers: providers)
+    }
 
-    private func scan(day: String) -> LocalUsageSummary {
+    private func scan(day: String, providers: Set<String>) -> LocalUsageSummary {
         var result = LocalUsageSummary()
-        scanCodex(day: day, into: &result)
-        scanOpenCode(day: day, into: &result)
+        if providers.contains("codex") { scanCodex(day: day, into: &result) }
+        if providers.contains("opencode") { scanOpenCode(day: day, into: &result) }
         return result
     }
 

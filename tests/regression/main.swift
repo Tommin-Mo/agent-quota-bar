@@ -851,7 +851,7 @@ for design in DesignTheme.allCases {
     }
 }
 check(stablePages, "60 settings transitions preserve window frame and selection")
-tabs.first { $0.title == "外观" }!.performClick(nil)
+tabs.first { $0.title == "通用" }!.performClick(nil)
 check(!warn.isHiddenOrHasHiddenAncestor, "advanced thresholds remain editable")
 func submitNumber(_ field: NSTextField, _ input: String) {
     field.stringValue = input

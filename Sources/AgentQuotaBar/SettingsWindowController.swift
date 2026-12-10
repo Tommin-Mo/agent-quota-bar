@@ -371,12 +371,12 @@ final class SettingsWindowController: NSWindowController {
         self.onCheckin = onCheckin
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 910, height: 586),
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 700),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.contentMinSize = NSSize(width: 910, height: 586)
+        window.contentMinSize = NSSize(width: 1040, height: 700)
         window.title = "Agent 额度设置"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = false
@@ -419,7 +419,7 @@ final class SettingsWindowController: NSWindowController {
         }
         contentStack.removeFromSuperview()
 
-        let container = ThemedSurfaceView(frame: NSRect(x: 0, y: 0, width: 910, height: 586))
+        let container = ThemedSurfaceView(frame: NSRect(x: 0, y: 0, width: 1040, height: 700))
         container.wantsLayer = true
         container.isWindowCanvas = true
         container.surfaceColor = Theme.background
@@ -461,7 +461,7 @@ final class SettingsWindowController: NSWindowController {
         }
         NSLayoutConstraint.activate([
             top, leading, bottom,
-            toolbar.widthAnchor.constraint(equalToConstant: 194),
+            toolbar.widthAnchor.constraint(equalToConstant: 230),
             saveBar.leadingAnchor.constraint(equalTo: toolbar.trailingAnchor),
             saveBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             saveBar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
@@ -510,7 +510,7 @@ final class SettingsWindowController: NSWindowController {
             composePage([general[0], makeAboutPage()])
         ]
         pageViews = zip(Self.destinations, groups).map { destination, group in
-            composePage([pageHeader(destination.title), group])
+            composePage([pageHeader(destination.title, symbol: destination.symbol), group])
         }
         for page in pageViews {
             page.identifier = NSUserInterfaceItemIdentifier("settings-page")
@@ -531,7 +531,7 @@ final class SettingsWindowController: NSWindowController {
     }
 
     private static let destinations = [
-        SettingsDestination(title: "外观", symbol: "circle.lefthalf.filled", group: "界面"),
+        SettingsDestination(title: "通用", symbol: "slider.horizontal.3", group: "界面"),
         SettingsDestination(title: "菜单栏", symbol: "menubar.rectangle", group: "界面"),
         SettingsDestination(title: "低额度通知", symbol: "bell", group: "提醒"),
         SettingsDestination(title: "服务与账户", symbol: "person.2", group: "服务"),
@@ -570,16 +570,10 @@ final class SettingsWindowController: NSWindowController {
         nav.translatesAutoresizingMaskIntoConstraints = false
         bar.addSubview(nav)
 
-        var previousGroup = ""
+        let settingsHeading = label("设置", size: 12, weight: .semibold, color: Theme.secondary)
+        nav.addArrangedSubview(settingsHeading)
+        nav.setCustomSpacing(8, after: settingsHeading)
         for (index, item) in Self.destinations.enumerated() {
-            if item.group != previousGroup {
-                let heading = label(item.group, size: 12, weight: .semibold, color: Theme.secondary)
-                nav.addArrangedSubview(heading)
-                if index > 0, navButtons.indices.contains(index - 1) {
-                    nav.setCustomSpacing(13, after: navButtons[index - 1])
-                }
-                previousGroup = item.group
-            }
             let button = SettingsTabButton(title: item.title, symbol: item.symbol,
                                        action: #selector(navTapped(_:)), target: self)
             button.tag = index
@@ -641,19 +635,26 @@ final class SettingsWindowController: NSWindowController {
 
     // MARK: - 页面
 
-    private func pageHeader(_ title: String) -> NSView {
+    private func pageHeader(_ title: String, symbol: String) -> NSView {
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
+        icon.contentTintColor = Theme.secondary
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 22).isActive = true
         let heading = label(title, size: 26, weight: .bold, color: Theme.text)
         heading.font = Theme.headingFont(size: 26, weight: .bold)
-        heading.heightAnchor.constraint(equalToConstant: 34).isActive = true
         pageHeadings.append(heading)
-        return heading
+        let row = NSStackView(views: [icon, heading, NSView()])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 9
+        row.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        return row
     }
 
     private func settingSection(_ title: String, symbol: String, rows: [NSView]) -> NSView {
-        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
-        icon.contentTintColor = Theme.accent
         let caption = label(title, size: 15, weight: .semibold)
-        let heading = NSStackView(views: [icon, caption, NSView()])
+        let heading = NSStackView(views: [caption, NSView()])
         heading.spacing = 8
         let card = groupCard(rows)
         let section = NSStackView(views: [heading, card])
@@ -669,7 +670,6 @@ final class SettingsWindowController: NSWindowController {
             section.bottomAnchor.constraint(equalTo: wrap.bottomAnchor)])
         wrap.designLayout = { [weak section] design in
             section?.spacing = 8
-            icon.isHidden = false
             (caption as? ThemedLabel)?.applyRole(Theme.text)
             caption.font = Theme.headingFont(size: 15, weight: .semibold)
         }
@@ -695,7 +695,7 @@ final class SettingsWindowController: NSWindowController {
         appearancePicker.precedingPicker = themePicker
         themePicker.nextKeyView = appearancePicker
         updateAppearanceChoices()
-        return settingSection("界面外观", symbol: "circle.lefthalf.filled", rows: [
+        return settingSection("外观", symbol: "circle.lefthalf.filled", rows: [
             controlRow("主题", themePicker, caption: "主题会同时改变字体、卡片、图标与强调色；明暗只切换亮/暗外观。"),
             controlRow("明暗", appearancePicker, caption: nil)
         ])
@@ -900,7 +900,7 @@ final class SettingsWindowController: NSWindowController {
         ])
 
         return composePage([
-            pageHeader("签到"),
+            pageHeader("签到", symbol: "calendar.badge.clock"),
             statusCard,
             groupLabel("计划"),
             settingsCard,
