@@ -15,10 +15,15 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private let weekdayLabel = ThemedLabel(labelWithString: "")
     private let coverageLabel = ThemedLabel(labelWithString: "")
     private let usageLabel = ThemedLabel(labelWithString: "")
+    private let usageBreakdownTitle = ThemedLabel(labelWithString: "本地 Token")
+    private let usageBreakdownLabel = ThemedLabel(labelWithString: "")
+    private var usageBreakdownView: NSView?
+    private var usageBreakdownSeparator: NSView?
+    private var usageRequestGeneration = 0
+    private var localUsageGeneration = 0
     private var cardBottom: NSLayoutConstraint!
     private weak var statusRow: NSStackView?
     private var entriesForDay: [String: [UsageHistoryEntry]] = [:]
-    private var usageByDay: [String: LocalUsageSummary] = [:]
     private var cellsByDay: [String: HistoryDayCell] = [:]
     private var ratingPopover: NSPopover?
     private let currentLabel = ThemedLabel(labelWithString: "")
@@ -200,12 +205,12 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             calendarPaper.trailingAnchor.constraint(equalTo: monthCard.trailingAnchor),
             calendarPaper.topAnchor.constraint(equalTo: weekdays.topAnchor, constant: -6),
             calendarPaper.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor),
-            navigation.topAnchor.constraint(equalTo: monthCard.topAnchor, constant: 16),
-            weekdays.topAnchor.constraint(equalTo: navigation.bottomAnchor, constant: 14),
-            calendarStack.topAnchor.constraint(equalTo: weekdays.bottomAnchor, constant: 6),
-            rule.topAnchor.constraint(greaterThanOrEqualTo: calendarStack.bottomAnchor, constant: 16),
-            rule.bottomAnchor.constraint(equalTo: legendRow.topAnchor, constant: -12),
-            legendRow.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor, constant: -16)
+            navigation.topAnchor.constraint(equalTo: monthCard.topAnchor, constant: 14),
+            weekdays.topAnchor.constraint(equalTo: navigation.bottomAnchor, constant: 10),
+            calendarStack.topAnchor.constraint(equalTo: weekdays.bottomAnchor, constant: 4),
+            rule.topAnchor.constraint(greaterThanOrEqualTo: calendarStack.bottomAnchor, constant: 10),
+            rule.bottomAnchor.constraint(equalTo: legendRow.topAnchor, constant: -8),
+            legendRow.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor, constant: -12)
         ])
 
         selectedDate.font = .systemFont(ofSize: 22, weight: .bold)
@@ -217,6 +222,11 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         usageLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         usageLabel.textColor = Theme.secondary
         usageLabel.isHidden = true
+        usageBreakdownTitle.font = .systemFont(ofSize: 11, weight: .semibold)
+        usageBreakdownTitle.applyRole(Theme.secondary)
+        usageBreakdownLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        usageBreakdownLabel.applyRole(Theme.secondary)
+        usageBreakdownLabel.lineBreakMode = .byTruncatingTail
         let dateLine = row([selectedDate, weekdayLabel, NSView()], spacing: 8)
         let detailsHeader = row([coverageLabel, NSView(), backButton], spacing: 4)
         let headings = column([dateLine, detailsHeader, usageLabel], spacing: 4)
@@ -370,11 +380,14 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func buildLegend() {
-        let levels = row(UsageLevel.grades.map { level in
-            row([swatch(level, size: 9), label(level.title, size: 10, color: Theme.secondary)], spacing: 4)
-        }, spacing: 10)
-        levels.distribution = .fill
-        let spent = row([swatch(.spent, size: 9), label("已使用", size: 10, color: Theme.secondary)], spacing: 4)
+        legendRow.orientation = .horizontal
+        legendRow.alignment = .centerY
+        legendRow.spacing = 10
+        for level in UsageLevel.grades {
+            legendRow.addArrangedSubview(row([swatch(level, size: 9), label(level.title, size: 10, color: Theme.secondary)], spacing: 4))
+        }
+        legendRow.addArrangedSubview(row([swatch(.spent, size: 9), label("已使用", size: 10, color: Theme.secondary)], spacing: 4))
+        legendRow.addArrangedSubview(NSView())
         let info = NSButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)!, target: self, action: #selector(explainRating(_:)))
         info.isBordered = false
         info.contentTintColor = Theme.accent
@@ -382,12 +395,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         info.toolTip = "分档说明"
         info.widthAnchor.constraint(equalToConstant: 22).isActive = true
         info.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        let meta = row([spent, NSView(), info], spacing: 8)
-        legendRow.orientation = .vertical
-        legendRow.alignment = .leading
-        legendRow.spacing = 8
-        legendRow.setViews([levels, meta], in: .leading)
-        for item in [levels, meta] { item.widthAnchor.constraint(equalTo: legendRow.widthAnchor).isActive = true }
+        legendRow.addArrangedSubview(info)
     }
 
     @objc private func explainRating(_ sender: NSButton) {
@@ -540,7 +548,6 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         statusRow?.isHidden = currentLabel.stringValue.isEmpty
         cardBottom.constant = currentLabel.stringValue.isEmpty ? -14 : -38
         entriesForDay.removeAll(keepingCapacity: true)
-        usageByDay.removeAll(keepingCapacity: true)
         cellsByDay.removeAll(keepingCapacity: true)
         let focusedDay = window?.firstResponder as? HistoryDayCell
 
@@ -607,6 +614,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
 
     private func loadLocalUsage(for days: [String]) {
         guard !days.isEmpty else { return }
+        localUsageGeneration += 1
+        let generation = localUsageGeneration
         let providers = localUsageProviders
         DispatchQueue.global(qos: .utility).async { [weak self] in
             // Build the Codex day index once, then read every visible day from it.
@@ -616,9 +625,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
                 (day, LocalUsageStore.shared.summarySync(for: day, providers: providers))
             }
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.localUsageGeneration == generation else { return }
                 for (day, summary) in summaries {
-                    self.usageByDay[day] = summary
                     self.cellsByDay[day]?.applyUsage(summary)
                 }
             }
@@ -627,10 +635,21 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
 
     private func loadUsage(day: String) {
         let requested = day
-        usageLabel.isHidden = true
+        usageRequestGeneration += 1
+        let generation = usageRequestGeneration
+        usageLabel.stringValue = "正在读取本地 Token…"
+        usageLabel.textColor = Theme.tertiary
+        usageLabel.isHidden = false
+        usageBreakdownLabel.stringValue = "正在读取…"
+        usageBreakdownView?.isHidden = false
         LocalUsageStore.shared.summary(for: day, providers: localUsageProviders) { [weak self] summary in
-            guard let self, self.selectedDay == requested else { return }
-            guard !summary.isEmpty else { self.usageLabel.isHidden = true; return }
+            guard let self, self.selectedDay == requested, self.usageRequestGeneration == generation else { return }
+            guard !summary.isEmpty else {
+                self.usageLabel.isHidden = true
+                self.usageBreakdownView?.isHidden = true
+                self.usageBreakdownSeparator?.isHidden = true
+                return
+            }
             var parts = ["Token " + LocalUsageStore.tokenText(summary.tokens)]
             if let cost = summary.hasCost ? summary.costUSD : nil {
                 parts.append("成本 " + String(format: "$%.2f", cost))
@@ -639,9 +658,37 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
                 parts.append(summary.models.sorted().prefix(2).joined(separator: " / "))
             }
             self.usageLabel.stringValue = parts.joined(separator: " · ")
-            self.usageLabel.toolTip = "输入 \(summary.inputTokens) · 输出 \(summary.outputTokens) · 缓存 \(summary.cachedTokens)"
+            self.usageLabel.textColor = Theme.secondary
+            let other = max(0, summary.tokens - summary.inputTokens - summary.outputTokens)
+            let breakdown = [
+                "输入 " + LocalUsageStore.tokenText(summary.inputTokens) + "（缓存 " + LocalUsageStore.tokenText(summary.cachedTokens) + "）",
+                "输出 " + LocalUsageStore.tokenText(summary.outputTokens)
+            ] + (other > 0 ? ["其他 " + LocalUsageStore.tokenText(other)] : [])
+            self.usageLabel.toolTip = breakdown.joined(separator: " · ")
             self.usageLabel.isHidden = false
+            self.usageBreakdownLabel.stringValue = breakdown.joined(separator: "   ·   ")
+            // The breakdown lives under the day total; cached is a subset of input,
+            // not an additive fourth bucket. This avoids an apparent 2x total.
+            self.usageBreakdownSeparator?.isHidden = false
+            self.usageBreakdownView?.isHidden = false
         }
+    }
+
+    /// Adds the local-token breakdown to the detail list. The header already carries
+    /// the total; this block explains where it came from without adding numbers to
+    /// every calendar cell.
+    private func appendUsageBreakdown() {
+        let title = usageBreakdownTitle
+        let line = usageBreakdownLabel
+        let stack = column([title, line], spacing: 4)
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 2, bottom: 4, right: 2)
+        stack.isHidden = true
+        usageBreakdownView = stack
+        let rule = separator()
+        rule.isHidden = true
+        usageBreakdownSeparator = rule
+        detailRows.addArrangedSubview(rule)
+        detailRows.addArrangedSubview(stack)
     }
 
     @objc private func showDay(_ sender: NSButton) {
@@ -655,7 +702,6 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         let records = entriesForDay[key] ?? []
         coverageLabel.stringValue = consumptionSummary(records) ?? ""
         coverageLabel.isHidden = coverageLabel.stringValue.isEmpty
-        loadUsage(day: key)
         coverageLabel.superview?.isHidden = coverageLabel.isHidden && backButton.isHidden
         let displayed = records.filter { !Self.consumptionLines($0).isEmpty }
         if displayed.isEmpty {
@@ -696,6 +742,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
                 if opened { zero.forEach { detailRows.addArrangedSubview(serviceRow($0)) } }
             }
         }
+        appendUsageBreakdown()
+        loadUsage(day: key)
         for item in detailRows.arrangedSubviews {
             item.widthAnchor.constraint(equalTo: detailRows.widthAnchor).isActive = true
         }
@@ -900,7 +948,7 @@ private final class MonthGrid: NSView {
     private var days: [NSButton] = []
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: CGFloat(days.count / 7) * 42 - (days.isEmpty ? 0 : 6))
+        NSSize(width: NSView.noIntrinsicMetric, height: CGFloat(days.count / 7) * 34 - (days.isEmpty ? 0 : 5))
     }
 
     func replaceDays(_ cells: [NSButton]) {
@@ -918,7 +966,7 @@ private final class MonthGrid: NSView {
         super.layout()
         let width = max(0, (bounds.width - 30) / 7)
         for (index, cell) in days.enumerated() {
-            cell.frame = NSRect(x: CGFloat(index % 7) * (width + 5), y: CGFloat(index / 7) * 42, width: width, height: 37)
+            cell.frame = NSRect(x: CGFloat(index % 7) * (width + 5), y: CGFloat(index / 7) * 34, width: width, height: 30)
         }
     }
 }

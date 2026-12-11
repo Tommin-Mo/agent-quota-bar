@@ -51,7 +51,7 @@ let usageDir = usageHome.appendingPathComponent(".codex/sessions/" + usageDay.re
 try! FileManager.default.createDirectory(at: usageDir, withIntermediateDirectories: true)
 let usageStamp = ISO8601DateFormatter.flexible.string(from: start)
 let usageLines = [
-    #"{"timestamp":"\#(usageStamp)","type":"thread_settings_applied","payload":{"thread_settings":{"model":"gpt-test"}}}"#,
+    #"{"timestamp":"\#(usageStamp)","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-test"}}}"#,
     #"{"timestamp":"\#(usageStamp)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"total_tokens":1100}}}}"#,
     #"{"timestamp":"\#(usageStamp)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"output_tokens":50,"total_tokens":550}}}}"#,
 ]
@@ -1141,7 +1141,10 @@ QuotaStyle.dangerPercent = 20
 let edgeCases: [(Double,QuotaSeverity)] = [(19.9,.critical),(20,.critical),(20.1,.tight),(45,.tight),(45.1,.healthy)]
 check(edgeCases.allSatisfy { QuotaSeverity.from(remaining:$0.0) == $0.1 } && !views(panel.view).contains { $0.toolTip?.hasPrefix("颜色按剩余比例") == true }, "five threshold boundaries agree; timestamp has no conflicting legend")
 let missingDay = views(historyRoot).compactMap { $0 as? NSButton }.first { $0.toolTip?.contains("当天没有用量记录") == true }
-check(missingDay.map { labels($0).contains { Int($0) != nil } } == true, "unrated date contains only its day number")
+check(missingDay.map { cell in
+    let visible = labels(cell).filter { !$0.isEmpty }
+    return visible.count == 1 && Int(visible[0]) != nil
+} == true, "calendar cell contains only its day number")
 let baseTextFields = views(settingsRoot).compactMap { $0 as? QuotaTextField }
 check(baseTextFields.filter { $0.accessibilityLabel()?.contains("阈值") == true }.count == 5, "all five numeric thresholds share one native editing control")
 // Exercise the disclosure through its native buttons in a disposable two-day history.

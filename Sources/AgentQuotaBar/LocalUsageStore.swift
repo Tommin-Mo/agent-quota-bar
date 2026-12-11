@@ -41,7 +41,8 @@ final class LocalUsageStore {
     private let queue = DispatchQueue(label: "AgentQuotaBar.local-usage", qos: .utility)
     private var codexIndex: [String: LocalUsageSummary] = [:]
     private var codexIndexBuiltAt: Date?
-    private var openCodeCache: [String: LocalUsageSummary] = [:]
+    private var openCodeCache: [String: (summary: LocalUsageSummary, at: Date)] = [:]
+    private var openCodeCacheTTL: [String: TimeInterval] = [:]
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.home = home
@@ -69,6 +70,7 @@ final class LocalUsageStore {
             self?.codexIndex.removeAll()
             self?.codexIndexBuiltAt = nil
             self?.openCodeCache.removeAll()
+            self?.openCodeCacheTTL.removeAll()
         }
     }
 
@@ -191,7 +193,9 @@ final class LocalUsageStore {
               let date = parseStamp(stamp) else { return }
         let key = formatter.key(for: date)
 
-        if object["type"] as? String == "thread_settings_applied",
+        // Real rollouts wrap settings in `event_msg.payload`; the raw top-level
+        // `thread_settings_applied` shape has never appeared in Codex output.
+        if payload["type"] as? String == "thread_settings_applied",
            let settings = payload["thread_settings"] as? [String: Any],
            let model = settings["model"] as? String {
             days[key, default: LocalUsageSummary()].models.insert(model)
@@ -225,9 +229,20 @@ final class LocalUsageStore {
     // MARK: - OpenCode
 
     private func openCodeDay(_ day: String) -> LocalUsageSummary {
-        if let cached = openCodeCache[day] { return cached }
+        let now = Date()
+        if let cached = openCodeCache[day],
+           now.timeIntervalSince(cached.at) < (openCodeCacheTTL[day] ?? Self.indexLifetime) {
+            return cached.summary
+        }
         let result = scanOpenCode(day: day)
-        openCodeCache[day] = result
+        // Empty means either a real no-usage day or a transient sqlite failure.
+        // Do not cache an empty result for the full index lifetime; a single
+        // SQLITE_BUSY used to freeze that day at zero for the whole app session.
+        let ttl = result.isEmpty ? 60.0 : Self.indexLifetime
+        openCodeCache[day] = (result, now)
+        // A short empty TTL is implemented by checking elapsed against the stored
+        // timestamp plus the per-entry TTL below.
+        openCodeCacheTTL[day] = ttl
         return result
     }
 
