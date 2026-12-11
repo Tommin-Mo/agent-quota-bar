@@ -46,18 +46,36 @@ check(QuotaPace.evaluate(metric: paceMetric(used: 80), sampledAt: nil, now: pace
       "pace is fast when 80 percent is used after 28 percent of the week")
 
 let usageHome = URL(fileURLWithPath: fixture).deletingLastPathComponent().appendingPathComponent("usage-home")
-let usageDay = "2026-12-10"
-let usageDir = usageHome.appendingPathComponent(".codex/sessions/2026/12/10")
+let usageDay = HistoryStore.dayKey(start)
+let usageDir = usageHome.appendingPathComponent(".codex/sessions/" + usageDay.replacingOccurrences(of: "-", with: "/"))
 try! FileManager.default.createDirectory(at: usageDir, withIntermediateDirectories: true)
+let usageStamp = ISO8601DateFormatter.flexible.string(from: start)
 let usageLines = [
-    #"{"type":"thread_settings_applied","payload":{"thread_settings":{"model":"gpt-test"}}}"#,
-    #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"total_tokens":1100}}}}"#,
-    #"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"output_tokens":50,"total_tokens":550}}}}"#,
+    #"{"timestamp":"\#(usageStamp)","type":"thread_settings_applied","payload":{"thread_settings":{"model":"gpt-test"}}}"#,
+    #"{"timestamp":"\#(usageStamp)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"total_tokens":1100}}}}"#,
+    #"{"timestamp":"\#(usageStamp)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"output_tokens":50,"total_tokens":550}}}}"#,
 ]
 try! (usageLines.joined(separator: "\n") + "\n").write(to: usageDir.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
-let localUsage = LocalUsageStore(home: usageHome).summarySync(for: usageDay)
+let localUsage = LocalUsageStore(home: usageHome).summarySync(for: usageDay, providers: ["codex"])
 check(localUsage.tokens == 1650 && localUsage.inputTokens == 1500 && localUsage.outputTokens == 150 && localUsage.cachedTokens == 200 && localUsage.models.contains("gpt-test"),
       "local Codex token usage is summed from per-request token events")
+
+// A rollout that crosses midnight must split by each event's own timestamp.
+let previousDay = HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: start)!)
+let spillDir = usageHome.appendingPathComponent(".codex/sessions/" + previousDay.replacingOccurrences(of: "-", with: "/"))
+try! FileManager.default.createDirectory(at: spillDir, withIntermediateDirectories: true)
+let lateStamp = ISO8601DateFormatter.flexible.string(from: start.addingTimeInterval(-600))
+let nextStamp = ISO8601DateFormatter.flexible.string(from: start.addingTimeInterval(600))
+let spillLines = [
+    #"{"timestamp":"\#(lateStamp)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}}"#,
+    #"{"timestamp":"\#(nextStamp)","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}}"#,
+]
+try! (spillLines.joined(separator: "\n") + "\n").write(to: spillDir.appendingPathComponent("spill.jsonl"), atomically: true, encoding: .utf8)
+let spillStore = LocalUsageStore(home: usageHome)
+let spillBefore = spillStore.summarySync(for: previousDay, providers: ["codex"])
+let spillToday = spillStore.summarySync(for: usageDay, providers: ["codex"])
+check(spillBefore.tokens == 15 && spillToday.tokens == 1650 + 120,
+      "midnight-spanning rollout splits by event timestamp")
 
 let backupFile = usageHome.appendingPathComponent("state.json")
 try! #"{"a":1}"#.write(to: backupFile, atomically: true, encoding: .utf8)

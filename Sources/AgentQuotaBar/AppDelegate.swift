@@ -331,7 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                 self?.openHistory()
                 if let path = env["AQB_HISTORY_SNAPSHOT"] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    let delay = Double(env["AQB_HISTORY_SNAPSHOT_DELAY"] ?? "") ?? 1.5
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                         guard let view = self?.historyController?.window?.contentView else { return }
                         self?.writeSnapshot(of: view, to: path)
                     }
