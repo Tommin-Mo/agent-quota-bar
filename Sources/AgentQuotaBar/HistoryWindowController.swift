@@ -375,7 +375,6 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         }, spacing: 10)
         levels.distribution = .fill
         let spent = row([swatch(.spent, size: 9), label("已使用", size: 10, color: Theme.secondary)], spacing: 4)
-        let token = label("格内数字 = Token", size: 10, color: Theme.tertiary)
         let info = NSButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)!, target: self, action: #selector(explainRating(_:)))
         info.isBordered = false
         info.contentTintColor = Theme.accent
@@ -383,7 +382,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         info.toolTip = "分档说明"
         info.widthAnchor.constraint(equalToConstant: 22).isActive = true
         info.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        let meta = row([spent, NSView(), token, info], spacing: 8)
+        let meta = row([spent, NSView(), info], spacing: 8)
         legendRow.orientation = .vertical
         legendRow.alignment = .leading
         legendRow.spacing = 8
@@ -928,8 +927,6 @@ private final class HistoryDayCell: NSButton {
     var onMove: ((Int) -> Void)?
     var selectedDate = false { didSet { applyStyle(); setAccessibilitySelected(selectedDate) } }
     private let number = ThemedLabel(labelWithString: "")
-    private let tokenLabel = ThemedLabel(labelWithString: "")
-    private var numberCenterY: NSLayoutConstraint?
     private let todayMark = ThemedSurfaceView()
     private let level: UsageLevel
     init(day: Int?, level: UsageLevel, tooltip: String?, isToday: Bool = false) {
@@ -953,21 +950,7 @@ private final class HistoryDayCell: NSButton {
             number.translatesAutoresizingMaskIntoConstraints = false
             addSubview(number)
             number.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
-            let center = number.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -3)
-            center.isActive = true
-            numberCenterY = center
-
-            tokenLabel.stringValue = ""
-            tokenLabel.alignment = .center
-            tokenLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
-            tokenLabel.setAccessibilityElement(false)
-            tokenLabel.translatesAutoresizingMaskIntoConstraints = false
-            tokenLabel.isHidden = true
-            addSubview(tokenLabel)
-            NSLayoutConstraint.activate([
-                tokenLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-                tokenLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            ])
+            number.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
         }
         if isToday {
             todayMark.wantsLayer = true
@@ -983,19 +966,14 @@ private final class HistoryDayCell: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     func applyUsage(_ summary: LocalUsageSummary) {
-        // The day mark only stands in for "no token data"; when tokens exist the
-        // number replaces it, otherwise the mark keeps the selected/today cue.
-        let hasTokens = summary.tokens > 0
-        tokenLabel.stringValue = hasTokens ? LocalUsageStore.tokenText(summary.tokens) : ""
-        tokenLabel.isHidden = !hasTokens
-        todayMark.isHidden = hasTokens
-        numberCenterY?.constant = hasTokens ? -7 : -3
+        // Calendar cells stay purely a date grid. Token/cost live in the selected-day
+        // detail and the tooltip; putting numbers under every date made the month
+        // unreadable at this cell size.
+        guard !summary.isEmpty else { return }
         var tip = toolTip ?? ""
         if let range = tip.range(of: "\nToken ") { tip = String(tip[..<range.lowerBound]) }
-        if hasTokens {
-            tip += "\nToken \(summary.tokens)"
-            if summary.hasCost { tip += String(format: " · 成本 $%.2f", summary.costUSD) }
-        }
+        tip += "\nToken \(summary.tokens)"
+        if summary.hasCost { tip += String(format: " · 成本 $%.2f", summary.costUSD) }
         toolTip = tip
         setAccessibilityHelp(tip)
     }
@@ -1020,7 +998,6 @@ private final class HistoryDayCell: NSButton {
         number.font = .monospacedDigitSystemFont(ofSize: 14, weight: selectedDate || (level != .unrecorded && level != .none) ? .semibold : .regular)
         let strongFillText = Theme.dynamic(.white, Theme.hex(0x102921))
         number.textColor = level == .dark ? strongFillText : Theme.text
-        tokenLabel.textColor = level == .dark ? strongFillText.withAlphaComponent(0.86) : Theme.secondary
         todayMark.surfaceColor = level == .dark ? strongFillText : Theme.accent
     }
 }
