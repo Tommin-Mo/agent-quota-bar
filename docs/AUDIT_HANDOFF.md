@@ -269,7 +269,49 @@ doubao
 - `0fcbabf` 修复了 7 项审查发现：模型名层级、OpenCode 缓存 TTL、Token 拆分口径、异步批次 generation、日历溢出、主题颜色 role、日期格断言。
 - 审查员还报告：超长单行 chunk 重复扫描、OpenCode 仅 `session_v2`、`invalidate()` 无生产调用方、Claude 未端到端验证、测速/诊断未点击验收。
 
+## 10.6 更早的菜单栏自动切换返工
+
+菜单栏“自动切换”在会话中经历过多轮实现，以下是按时间整理的事实。
+
+| 时间 | 当时实现/描述 | 证据 |
+|---|---|---|
+| 2026-10-20 | 自动模式按“谁的数值刚发生变化”切换，10 秒冷却 | 会话中 README/实现说明 |
+| 2026-11-12 | 改为“只根据真实使用切换”：百分比 used 上升、积分 consumed 增加、DeepSeek 余额下降 | 会话中 README 修改记录 |
+| 2026-11-16 | 加入前台 App 优先、OpenCode 本地 session，设置项出现“自动切换（最近使用）” | 会话中 ProviderActivity/README 记录 |
+| 2026-11-25 | 审查记录提到“额度优先”和“最近使用”两套选择逻辑；菜单栏没有解释“为什么是这家”；本机 OpenCode App 启动即退出，未实际双向切换验证 | 会话 seq 21591 |
+| 2026-12-03 | tooltip 增加“为什么是它：前台 App / 本地会话 / 额度变化 / 系统选择” | 会话 seq 22285 |
+| 当前 | `menuBarMode=auto`，设置页标签为“最近使用”；`auto` 分支只由 `detectUsage` 的额度变化触发，前台 App/本地 session 只在 `activeProviderID` 为空或服务消失时作为兜底 | `AppDelegate.swift` `updateActiveProvider`、`SettingsWindowController.swift` mode 标签 |
+
+当前代码中与菜单栏切换直接相关的条件：
+
+- `switchCooldown = 2` 秒；
+- `detectUsage` 比较每个 provider 的 percent、consumed、balance；
+- 同一轮多个 provider 变化时，只保留一个 `pendingUsage`，按时间/幅度选一个；
+- `auto` 模式下，前台 App 激活和 OpenCode 本地 session 不是独立触发条件；
+- 当前注释明确写明：`Only real quota deltas switch the menu bar. Foreground activation and local session files are not independent triggers.`；
+- 当前 `activeProviderID` 已存在且服务仍在时，不会因为前台 App 切换而重新选择；
+- 隐藏 (`hiddenProviders`) 或 disabled 的服务不会进入 `visibleSnapshot`；
+- 固定模式 (`fixed`) 不参与自动切换；`merged` 显示最紧张服务；
+- 当前运行配置为 `menuBarMode=auto`、`lastActiveProvider=codex`。
+
+会话中出现过的相关用户症状描述：
+
+- “用了 OpenCode 不切换”；
+- “额度消耗了菜单栏没有切换”；
+- “菜单栏没有解释为什么是这家”。
+
+当前 README 第 19 行写的是“依据额度实际消耗和 OpenCode 会话活动切换”；当前 `AppDelegate.swift` 的 auto 分支只把额度变化作为独立触发，OpenCode 本地会话只作为初始/兜底信号。代码与 README 在这一点的描述不一致。
+
+### 其他更早的反复项
+
+- **服务显示/隐藏与历史**：隐藏服务只影响菜单栏和面板，历史仍保留该服务；此行为在 README 与历史窗口说明中单独写明。
+- **面板排序**：服务行支持上下拖动排序，顺序写入 `providerOrder`；`resetOrder` 恢复默认。
+- **Codex 套餐名**：多次补充 Pro 100/200/500、Business、Enterprise 映射；当前 `ProviderPresentation` 和测试覆盖这些标签。
+- **豆包签到**：曾实现并接入面板/后台签到，后续从产品中移除；当前代码不再请求豆包签到接口。
+- **设置页主题重建**：2026-11-12 的审查记录报告过未保存的代理/阈值/菜单栏设置在主题切换时被 `loadValues()` 重置；当前设置页仍使用 `rebuildForTheme()` → `loadValues()` 路径，本轮未重新做该场景的交互回归。
+
 ## 11. 已知问题与限制（事实）
+
 
 1. **Claude 未端到端验证**
    - 本机没有 Claude Code 凭据；
