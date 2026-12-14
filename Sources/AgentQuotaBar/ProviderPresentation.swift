@@ -37,6 +37,9 @@ enum ProviderUnit {
 func quotaPercentText(_ value: Double) -> String {
     if value > 0 && value < 0.5 { return "<1" }
     if value >= 99.5 && value < 100 { return ">99" }
+    if QuotaSeverity.from(remaining: value) != QuotaSeverity.from(remaining: value.rounded()) {
+        return String(format: "%.1f", value)
+    }
     return String(Int(value.rounded()))
 }
 
@@ -58,6 +61,9 @@ extension ProviderStatus {
 
     var primaryMetric: QuotaMetric? {
         if id == "trae", let creditMetric { return creditMetric }
+        // A closed window can block a request even when the short window is full.
+        if ["codex", "claude", "opencode"].contains(id), let window = lowestWindow,
+           let left = window.remainingPercent, left <= 0 { return window }
         // The panel and menu bar use the smallest quota window (5 hours,
         // then day/week/month). This is deliberately different from the
         // "most constrained" metric used by 额度优先.
@@ -94,6 +100,7 @@ extension ProviderStatus {
     var riskScore: Double { riskMetric.map(score) ?? .infinity }
     func valueText(_ metric: QuotaMetric) -> String {
         if let p = metric.remainingPercent { return "\(quotaPercentText(p))%" }
+        if metric.kind == "text", metric.headlineValue == nil, case .text(let value) = metric.value { return value }
         guard let raw = metric.headlineValue else { return "" }
         guard let currency = metric.currency, !currency.isEmpty else { return formattedNumber(raw) }
         if Double(raw) != nil { return currencySymbol + raw }
@@ -132,7 +139,7 @@ extension ProviderStatus {
     }
 
     var hasExpandableWindows: Bool {
-        (["opencode", "codex"].contains(id) || !ProviderRegistry.builtins.contains { $0.id == id }) && metrics.filter { $0.kind == "percent" && $0.remainingPercent != nil }.count > 1
+        (["opencode", "codex", "claude"].contains(id) || !ProviderRegistry.builtins.contains { $0.id == id }) && metrics.filter { $0.kind == "percent" && $0.remainingPercent != nil }.count > 1
     }
 
     var displayPrimaryValue: String {
@@ -176,7 +183,7 @@ extension ProviderStatus {
 
     var displayPlan: String? {
         guard let plan, !plan.isEmpty else { return nil }
-        return ProviderPlanLabel.label(plan)
+        return id == "codex" ? ProviderPlanLabel.label(plan) : plan.prefix(1).uppercased() + plan.dropFirst()
     }
 
 /// 额度健康只看剩余/余额阈值；连接状态单独由 connection 表达。
@@ -198,11 +205,14 @@ extension ProviderStatus {
     }
 
     private func formattedNumber(_ text: String) -> String {
-        guard let number = Int(text.replacingOccurrences(of: ",", with: "")) else { return text }
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard let whole = parts.first, let number = Int(whole.replacingOccurrences(of: ",", with: "")),
+              parts.count == 1 || (parts.count == 2 && number >= 1000 && !parts[1].isEmpty && parts[1].allSatisfy(\.isNumber)) else { return text }
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.maximumFractionDigits = 0
-        return formatter.string(from: NSNumber(value: number)) ?? text
+        guard let grouped = formatter.string(from: NSNumber(value:number)) else { return text }
+        return parts.count == 1 ? grouped : grouped + (formatter.decimalSeparator ?? ".") + parts[1]
     }
 }
 

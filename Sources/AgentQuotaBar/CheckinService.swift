@@ -45,6 +45,16 @@ final class CheckinService {
         min(23, max(0, config.int("checkin.hour", default: 9)))
     }
 
+    /// Keep the existing retry cadence, skipping ticks that cannot check in.
+    static func nextCheck(at now: Date, hour: Int, completed: Bool, calendar: Calendar = .current) -> Date {
+        let retry = now.addingTimeInterval(15 * 60)
+        guard (0...23).contains(hour), completed || calendar.component(.hour, from: now) < hour,
+              let day = calendar.date(byAdding: .day, value: completed ? 1 : 0, to: calendar.startOfDay(for: now)),
+              let due = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day) else { return retry }
+        // The hourly LaunchAgent gets the first chance at the scheduled hour.
+        return max(retry, due.addingTimeInterval(60))
+    }
+
     var hasCheckedInToday: Bool {
         guard config.string("checkin.lastDate") == Self.todayKey else { return false }
         // 同一天可能先成功、后手动重试失败；失败摘要不能算“已完成”。
@@ -96,7 +106,7 @@ final class CheckinService {
         guard isAutoEnabled, !running, !hasCheckedInToday else { return }
         let hour = Calendar.current.component(.hour, from: Date())
         guard hour >= scheduledHour else { return }
-        if let last = Self.iso.date(from: config.string("checkin.lastAttempt")),
+        if let last = FlexibleDateParser.date(from: config.string("checkin.lastAttempt")),
            Date().timeIntervalSince(last) < 30 * 60 {
             return
         }

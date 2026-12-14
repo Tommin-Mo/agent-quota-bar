@@ -37,7 +37,7 @@ struct CheckinResult: Decodable {
     let streak: Int?
 }
 
-struct ProviderStatus: Codable, Identifiable {
+struct ProviderStatus: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let status: String
@@ -65,7 +65,7 @@ struct ProviderStatus: Codable, Identifiable {
     var isUsable: Bool { status == "ok" || status == "warn" }
 }
 
-struct QuotaMetric: Codable, Identifiable {
+struct QuotaMetric: Codable, Identifiable, Equatable {
     let label: String
     let kind: String
     let usedPercent: Double?
@@ -74,7 +74,7 @@ struct QuotaMetric: Codable, Identifiable {
     let windowSeconds: Double?
     let currency: String?
     let headlineValue: String?
-    enum Value: Codable {
+    enum Value: Codable, Equatable {
         case number(Double)
         case text(String)
 
@@ -243,6 +243,7 @@ struct DailyCost: Codable, Equatable, Identifiable {
     var cost: Double
     var tokens: TokenUsage
     var sessions: Int
+    var models: Set<String>?
 
     var id: String { date }
 
@@ -513,7 +514,11 @@ extension QuotaSnapshot {
         let urgent = mostUrgent
         guard let first = urgent.first else { return "" }
         if first.riskTier == 3 { return "当前可判断的服务均未触发警戒" }
-        if urgent.count == 1 { return "\(first.name) · \(first.riskDescription)" }
+        if urgent.count == 1 {
+            let name = ProviderRegistry.builtins.contains(where: { $0.id == first.id })
+                ? ProviderStyles.style(for: first.id).shortName : first.name
+            return "\(name) · \(first.riskDescription)"
+        }
         return first.riskTier == 0 ? "\(urgent.count) 家已耗尽" : "\(urgent.count) 家并列紧张"
     }
 
@@ -521,7 +526,7 @@ extension QuotaSnapshot {
         guard let provider = provider(withID: providerID) else { return nil }
         let metric = useRisk ? provider.riskMetric : provider.primaryMetric
         let value = metric?.remainingPercent.map(quotaPercentText)
-            ?? metric.map(provider.valueText) ?? ""
+            ?? metric.map(provider.valueText) ?? "–"
         let description: String
         if let metric {
             if metric.remainingPercent != nil {
@@ -532,8 +537,10 @@ extension QuotaSnapshot {
         } else {
             description = provider.connection.title
         }
+        let warning = provider.isUsable && provider.riskTier <= 2 && metric != provider.riskMetric
+            ? provider.riskDescription : nil
         return MenuBarItem(providerID: provider.id, value: value, remaining: metric?.remainingPercent,
-                           severity: provider.cached == true ? .neutral : provider.health,
-                           tooltip: "\(provider.name) · \(description)")
+                           severity: provider.cached == true ? .neutral : (metric?.remainingPercent.map { QuotaSeverity.from(remaining: $0) } ?? provider.health),
+                           tooltip: [provider.name, description, warning, provider.cacheDescription].compactMap { $0 }.joined(separator: " · "))
     }
 }

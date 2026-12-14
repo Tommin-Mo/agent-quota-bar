@@ -60,6 +60,15 @@ let localUsage = LocalUsageStore(home: usageHome).summarySync(for: usageDay, pro
 check(localUsage.tokens == 1650 && localUsage.inputTokens == 1500 && localUsage.outputTokens == 150 && localUsage.cachedTokens == 200 && localUsage.models.contains("gpt-test"),
       "local Codex token usage is summed from per-request token events")
 
+let repeatedDir = usageHome.deletingLastPathComponent().appendingPathComponent("repeated/.codex/sessions")
+try! FileManager.default.createDirectory(at: repeatedDir, withIntermediateDirectories:true)
+func usageEvent(_ cumulative: Int, _ last: Int) -> String {
+    #"{"timestamp":"\#(usageStamp)","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":\#(cumulative)},"last_token_usage":{"total_tokens":\#(last)}}}}"#
+}
+try! [usageEvent(100,100), usageEvent(100,100), usageEvent(200,100), usageEvent(200,30), usageEvent(0,40), usageEvent(0,40)].joined(separator:"\n").write(to:repeatedDir.appendingPathComponent("rollout.jsonl"), atomically:true, encoding:.utf8)
+let replayUsage = LocalUsageStore(home:repeatedDir.deletingLastPathComponent().deletingLastPathComponent()).summarySync(for:usageDay,providers:["codex"])
+check(replayUsage.tokens == 310, "ignore only identical consecutive counters and usage in a rollout")
+
 // A rollout that crosses midnight must split by each event's own timestamp.
 let previousDay = HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: start)!)
 let spillDir = usageHome.appendingPathComponent(".codex/sessions/" + previousDay.replacingOccurrences(of: "-", with: "/"))
@@ -266,9 +275,22 @@ mixedUsage.dailyTotals = ["周期：本周":0, "周期：5 小时":5]
 mixedUsage.referenceWindow = "本周"
 check(UsageLevel.forDay([mixedUsage]) == .light, "smallest positive window drives the heat level")
 let menuSample = MenuBarIcon.make(provider:"codex", value:"78", remaining:78)
+do {
+    let next = MenuBarIcon.make(provider: "codex", value: "78", remaining: 78.2, reusing: menuSample)
+    check(next.foreground === menuSample.foreground && next.progress !== menuSample.progress,
+          "same displayed quota reuses template but refreshes exact percentage")
+    check(MenuBarIcon.make(provider: "codex", value: "79", remaining: 79, reusing: next).foreground !== next.foreground &&
+          MenuBarIcon.make(provider: "trae", value: "78", remaining: 78, reusing: next).foreground !== next.foreground &&
+          MenuBarIcon.make(provider: "codex", value: "78", remaining: nil, reusing: next).foreground !== next.foreground &&
+          MenuBarIcon.make(provider: "codex", value: "78", remaining: 78, scale: 1.5, reusing: next).foreground !== next.foreground,
+          "menu foreground tracks provider value metric type and scale")
+    let local = MenuBarIcon.make(provider: "local-fixture", value: "78", remaining: 78)
+    check(MenuBarIcon.make(provider: "local-fixture", value: "78", remaining: 78, reusing: local).foreground !== local.foreground,
+          "a changed local icon can be reloaded even with the same quota")
+}
 let walletSample = MenuBarIcon.make(provider:"deepseek", value:"¥8", remaining:nil)
-check(menuSample.foreground.isTemplate && walletSample.foreground.isTemplate, "logo, ring digits and plain balance use native status item tint")
-check(menuSample.progress != nil && menuSample.progress?.isTemplate == false && walletSample.progress == nil, "only a quota arc is separately colored")
+check(menuSample.foreground.isTemplate && walletSample.foreground.isTemplate, "logo, percentage and plain balance use native status item tint")
+check(menuSample.progress != nil && menuSample.progress?.isTemplate == false && walletSample.progress == nil, "only a quota progress line is separately colored")
 let november = FlexibleDateParser.date(from: "2026-11-17")!
 let dates = Set((0..<18).map { HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -$0, to: november)!) })
 check(dates.filter { $0.hasPrefix("2026-11") }.count == 17 &&
@@ -277,7 +299,16 @@ let _ = NSApplication.shared
 func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
 func labels(_ root: NSView) -> [String] { views(root).compactMap { ($0 as? NSTextField)?.stringValue } }
 let settings = SettingsWindowController(service:service, checkin:CheckinService(service:service), onSaved:{}, onOpenSetup:{ _ in }, onAppearanceChanged:{}, onCheckin:{})
-settings.selectPageForDebug("alerts")
+check(views(settings.window!.contentView!).filter { $0.identifier?.rawValue == "settings-page" }.count == 1 &&
+      !views(settings.window!.contentView!).contains { $0 is AccentSwitch }, "opening general builds only the selected settings page")
+settings.window?.alphaValue = 0
+settings.window?.orderBack(nil)
+settings.focusNavigation()
+check(settings.window?.firstResponder is SettingsTabButton, "initial focus after showing settings is on navigation, never in a threshold editor")
+settings.window?.orderOut(nil)
+settings.updateProviderStatuses(service.snapshot)
+check(!views(settings.window!.contentView!).contains { $0.identifier?.rawValue == "service-scroll" }, "poll does not construct unseen service rows")
+for page in ["menubar","general","services","access","alerts"] { settings.selectPageForDebug(page) }
 let settingsRoot = settings.window!.contentView!
 let descendants = views(settingsRoot)
 let threshold = descendants.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "DeepSeek CNY阈值" }!
@@ -375,6 +406,36 @@ QuotaStyle.apply(service.config)
 let switches = descendants.compactMap { $0 as? AccentSwitch }
 check(!switches.isEmpty && descendants.contains { $0 is NSSlider } && descendants.contains { $0 is NSPopUpButton }, "native switch / slider / popup")
 final class ActionProbe: NSObject { var count = 0; @objc func change() { count += 1 } }
+check(descendants.compactMap { $0 as? NSSlider }.allSatisfy { $0 is ThemeSlider }, "all sliders use the themed track")
+// A stale cell can report a thumb in a previous layout's coordinate space.
+// Draw into an oversized bitmap so the parent cannot hide overflowing pixels.
+private final class StaleSliderCell: NSSliderCell {
+    override func knobRect(flipped: Bool) -> NSRect { NSRect(x: 360, y: 0, width: 18, height: 18) }
+}
+func checkSliderDrawing() {
+    let slider = ThemeSlider(frame: NSRect(x: 0, y: 0, width: 142, height: 24))
+    slider.cell = StaleSliderCell()
+    slider.minValue = 2
+    slider.maxValue = 98
+    for value in [2.0, 50, 98] {
+        slider.doubleValue = value
+        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 180, pixelsHigh: 60, bitsPerSample: 8,
+                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                     bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
+        NSGraphicsContext.current!.cgContext.translateBy(x: 0, y: 18)
+        slider.draw(slider.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        let x = 9 + Int((value - 2) / 96 * 124)
+        check(image.colorAt(x: x, y: 22)!.alphaComponent > 0.8 &&
+              image.colorAt(x: 155, y: 30)!.alphaComponent == 0 &&
+              image.colorAt(x: 139, y: 4)!.alphaComponent == 0,
+              "slider thumb follows value and never paints adjacent rows at \(value)")
+    }
+}
+checkSliderDrawing()
+check(descendants.compactMap { $0 as? NSPopUpButton }.allSatisfy { $0 is SettingsPopUpButton }, "all settings menus share a theme")
 let probe = ActionProbe()
 let toggle = AccentSwitch()
 toggle.target = probe
@@ -418,16 +479,8 @@ historyDateFormat.dateFormat = "yyyy-MM-dd"
 let firstWeekday = Calendar.current.component(.weekday, from:historyDateFormat.date(from:firstDate.identifier!.rawValue)!)
 let weekday = weekdayStrip.arrangedSubviews[(firstWeekday + 5) % 7]
 check(firstDate.bounds.width >= 40 && abs(firstDate.convert(firstDate.bounds,to:historyRoot).midX - weekday.convert(weekday.bounds,to:historyRoot).midX) < 1,"calendar dates have usable width and align with weekdays")
-let historyMenu = historyRoot.menu!
-check(!views(historyRoot).contains { $0 is NSPopUpButton } && historyMenu.item(withTitle:"Trae") != nil && historyMenu.item(withTitle:"整体历史")?.state == .on, "history keeps hidden services available in its menu")
-if let item = historyMenu.item(withTitle:"Codex") {
-    NSApp.sendAction(item.action!,to:item.target,from:item)
-    check(labels(historyRoot).contains("Codex 用量历史"), "history context menu switches service and shows scope")
-}
-if let item = historyMenu.item(withTitle:"整体历史") {
-    NSApp.sendAction(item.action!,to:item.target,from:item)
-    check(labels(historyRoot).contains("用量历史"), "history context menu restores overall")
-}
+check(historyRoot.menu == nil && !views(historyRoot).contains { $0 is NSPopUpButton || ($0 as? NSButton)?.accessibilityLabel() == "选择历史服务" }, "history has one overall view")
+check(views(historyRoot).contains { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true }, "seven-day trend has an accessible summary")
 check(views(historyRoot).compactMap { $0 as? NSButton }.contains { $0.toolTip?.contains("当天没有用量记录") == true && $0.action != nil }, "calendar day opens accessible detail")
 
 let todayKey = HistoryStore.dayKey(Date())
@@ -438,6 +491,16 @@ let accounts = AccountManagerWindowController(provider:"deepseek",service:servic
 accounts.beginFormForDebug()
 let accountButtons = views(accounts.window!.contentView!).compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.title)
 check(accountButtons.contains("保存账户") && !accountButtons.contains("完成") && !accountButtons.contains("添加账户"), "account form has one submit path")
+do {
+    let manager = AccountManagerWindowController(provider: "claude", service: service, onChanged: {})
+    let view = manager.window!.contentView!
+    check(descendants.compactMap { $0 as? NSButton }.contains { $0.accessibilityLabel() == "管理 Claude 账户" }, "Claude manager remains reachable without a saved account")
+    check(labels(view).contains { $0.contains("Claude Code") } && !views(view).contains { $0 is NSSecureTextField }, "automatic Claude login explained before constructing manual form")
+    check(views(view).contains { $0.accessibilityLabel() == "Claude 登录与接入" }, "account list retains access to login")
+    manager.beginFormForDebug()
+    check(views(view).contains { $0 is NSSecureTextField && !$0.isHiddenOrHasHiddenAncestor }, "Claude manual input uses a secure field")
+    check((try? AccountStore.validate(["token":"  "],for:"claude")) == nil, "empty Claude credential is rejected")
+}
 let fake = URL(fileURLWithPath:fixture).deletingLastPathComponent().appendingPathComponent("verify.js")
 try! """
 const fs = require('fs');
@@ -469,10 +532,14 @@ for n in [0,1,50,99,100] {
 service.config.set("providers.deepseek.quotaRevision","")
 service.config.set("providers.deepseek.activeAccount","A")
 service.apply(snap([cash("A",90)],8))
-check(UsageTracker.shared.todaySpent(for:"deepseek") == 0, "switch back rebases")
+// Same-day re-entry now matches the history ledger. Compare each wallet only to itself.
+check(UsageTracker.shared.todaySpent(for:"deepseek") == 10, "A100 to A90 across a switch records 10")
 service.config.set("providers.deepseek.activeAccount","B")
 service.apply(snap([cash("B",0.25)],9))
-check(UsageTracker.shared.todaySpent(for:"deepseek") == 0.5, "switch back preserves observed spend")
+check(UsageTracker.shared.todaySpent(for:"deepseek") == 0.75, "B1 to B0.5 to B0.25 across a switch records 0.75")
+check(UsageTracker.shared.todaySpent(for:"deepseek", identity:cash("A",90).identity) == 10 &&
+      UsageTracker.shared.todaySpent(for:"deepseek", identity:cash("C",80).identity) == nil,
+      "an inactive wallet keeps its own spend and a new wallet never inherits it")
 
 let partial = provider("opencode",[window("本周",0.4)])
 check(partial.displayPrimaryValue != "0%" && provider("opencode",[window("本周",99.6)]).displayPrimaryValue != "100%", "fractional quota preserves endpoints")
@@ -575,7 +642,7 @@ do {
                 cardWindow.contentView = cards.view
                 cards.availableHeight = 1000
                 cards.update(snapshot: snap([provider("opencode", [weekly83, window("5 小时", 96)]),
-                    provider("codex", [oneWindow]), doubao, cash("A", 1),
+                    provider("codex", [oneWindow], ["plan":"pro"]), doubao, cash("A", 1),
                     provider("trae", [credit("3600")]), provider("workbuddy", [credit("3903")])]),
                     error: nil, isRefreshing: false)
                 cardWindow.setContentSize(cards.preferredContentSize)
@@ -586,7 +653,6 @@ do {
                 func alignedPrimaryValues() -> Bool {
                     cards.view.layoutSubtreeIfNeeded()
                     var rightEdges: [CGFloat] = []
-                    var captionedTopInsets: [CGFloat] = []
                     for row in views(cards.view).compactMap({ $0 as? ProviderRowView }) {
                         guard let field = views(row).first(where: { $0.identifier?.rawValue == "primary-quota" }),
                               let column = views(row).compactMap({ $0 as? NSStackView }).first(where: { stack in
@@ -594,15 +660,26 @@ do {
                               }) else { return false }
                         let frame = field.convert(field.bounds, to: row)
                         rightEdges.append(frame.maxX)
-                        captionedTopInsets.append(row.bounds.maxY - frame.maxY)
+                        guard let header = column.superview,
+                              abs(column.frame.midY - header.bounds.midY) <= 0.5 else { return false }
                     }
                     return rightEdges.count == 6 && Set(rightEdges).count == 1
                 }
                 let sizes = cardSizes()
                 check(alignedPrimaryValues(), "primary values share trailing and vertical positions " + design.title + mode.rawValue)
                 check(sizes.count == 6 && sizes.allSatisfy { $0 == sizes.first }, "equal collapsed card frames " + design.title + mode.rawValue)
+                if design == .glass {
+                    let rows = views(cards.view).compactMap { $0 as? ProviderRowView }
+                    let list = rows.first?.superview as? NSStackView
+                    check(list?.spacing == 0 && rows.filter(\.showsSeparator).count == 5 &&
+                          rows.allSatisfy { $0.layer?.shadowOpacity == 0 && $0.layer?.borderWidth == 0 },
+                          "glass uses one continuous surface with five inset separators")
+                    check((468...500).contains(cards.preferredContentSize.height) && sizes.allSatisfy { (60...66).contains($0.height) },
+                          "six glass rows keep room for two lines without separate card gaps")
+                }
                 cards.expandForSnapshot("opencode")
                 check(cardSizes().filter { $0 == sizes.first }.count == 5, "only expanded card grows")
+                check(alignedPrimaryValues(), "expanded metrics keep their own header center " + design.title + mode.rawValue)
                 views(cards.view).compactMap { $0 as? ProviderRowView }.first { $0.providerID == "opencode" }?.toggleButton.performClick(nil)
                 check(cardSizes() == sizes, "collapse restores card frames")
                 for id in ["doubao", "trae", "workbuddy"] {
@@ -734,7 +811,9 @@ let cfg = service.config
 cfg.set("refreshSeconds",120)
 cfg.set("proxy","auto")
 try! cfg.save()
-let settings2 = SettingsWindowController(service:service,checkin:CheckinService(service:service),onSaved:{},onOpenSetup:{_ in},onAppearanceChanged:{},onCheckin:{})
+var refreshRequests = 0
+let settings2 = SettingsWindowController(service:service,checkin:CheckinService(service:service),onSaved:{ refreshRequests += 1 },onOpenSetup:{_ in},onAppearanceChanged:{},onCheckin:{})
+for page in ["menubar","alerts","services","access","general","appearance"] { settings2.selectPageForDebug(page) }
 let settingsViews = views(settings2.window!.contentView!)
 let proxy2 = settingsViews.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "系统代理" }!
 let interval = settingsViews.compactMap { $0 as? NSPopUpButton }.first { $0.accessibilityLabel() == "刷新频率" }!
@@ -762,8 +841,13 @@ check(proxy2.isHidden && ConfigStore().string("proxy") == "off", "off mode saves
 pickProxyMode(0)
 check(ConfigStore().string("proxy") == "auto", "system proxy restores existing configuration format")
 let tabs = settingsViews.compactMap { $0 as? SettingsTabButton }
-check(tabs.map(\.keyEquivalent) == (1...6).map(String.init) && tabs.allSatisfy { $0.keyEquivalentModifierMask.contains(.command) }, "six settings pages have command-number shortcuts")
-if let win = settings2.window, let serviceTab = tabs.first(where: { $0.title == "外观" }),
+settings2.window!.contentView!.layoutSubtreeIfNeeded()
+let tabRects = tabs.map { $0.convert($0.bounds, to: nil) }
+check(tabRects.count == 5 && zip(tabRects, tabRects.dropFirst()).allSatisfy {
+    abs($0.midY - $1.midY) < 1 && $0.maxX <= $1.minX && $0.width >= 120
+}, "all five settings tabs share one horizontal row without overlap")
+check(tabs.map(\.keyEquivalent) == (1...5).map(String.init) && tabs.allSatisfy { $0.keyEquivalentModifierMask.contains(.command) }, "five settings pages have command-number shortcuts")
+if let win = settings2.window, let serviceTab = tabs.first(where: { $0.title == "外观与菜单栏" }),
    let jump = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                timestamp: 0, windowNumber: win.windowNumber, context: nil,
                                characters: "1", charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18) {
@@ -780,6 +864,24 @@ if let window = settings2.window, let canvas = window.contentView {
     check(!window.styleMask.contains(.fullSizeContentView) &&
           [.closeButton, .miniaturizeButton, .zoomButton].allSatisfy { window.standardWindowButton($0)?.isEnabled == true },
           "settings reserves a native title bar with three working window controls")
+    if let cards = themes as? ThemeChoicePicker {
+        canvas.layoutSubtreeIfNeeded()
+        cards.layoutSubtreeIfNeeded()
+        cards.updatePreview()
+        let frames = DesignTheme.allCases.indices.map(cards.cardFrame)
+        check(frames.allSatisfy { cards.bounds.contains($0) } && frames.count == 4 && zip(frames,frames.dropFirst()).allSatisfy { !$0.0.intersects($0.1) }, "theme cards have disjoint targets inside the visible picker")
+        check(cards.layer?.sublayers?.contains { $0.contents != nil && $0.frame == cards.bounds } == true, "theme previews share a rendered layer after layout")
+        let initial = cards.selectedSegment
+        func pressCard(_ index: Int, _ type: NSEvent.EventType) {
+            let r = frames[index]
+            let point = cards.convert(NSPoint(x:r.minX + 6, y:r.midY), to:nil)
+            let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+            if type == .leftMouseDown { cards.mouseDown(with:event) } else { cards.mouseUp(with:event) }
+        }
+        pressCard(0,.leftMouseDown)
+        pressCard(2,.leftMouseUp)
+        check(cards.selectedSegment == initial, "dragging off a theme card cancels selection")
+    } else { check(false, "theme preview picker missing") }
     let savedDesign = Theme.design
     var stableBacking = true
     for design in [DesignTheme.glass, .claude, .original, .glass] {
@@ -812,6 +914,11 @@ do {
                                         onAppearanceChanged: {}, onCheckin: {})
     live.window?.makeKeyAndOrderFront(nil)
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    live.showServicesPage()
+    let oldList = views(live.window!.contentView!).compactMap { $0 as? NSScrollView }
+        .first { $0.identifier?.rawValue == "service-scroll" }?.documentView as? NSStackView
+    let oldCount = oldList?.arrangedSubviews.count ?? 0
+    live.selectPageForDebug("appearance")
     let before = live.window?.contentView
     let saved = Theme.design
     Theme.design = saved == .claude ? .original : .claude
@@ -819,6 +926,30 @@ do {
     let rebuilt = live.window?.contentView
     check(before !== nil && rebuilt !== nil && (before !== rebuilt || !live.window!.isVisible),
           "a live theme change rebuilds the settings surface instead of leaving stale colors")
+    check(oldCount > 0 && oldList?.arrangedSubviews.isEmpty == true,
+          "theme rebuild releases hidden service rows")
+    live.showServicesPage()
+    check(oldList?.arrangedSubviews.count == oldCount, "service rows return on next visit")
+    live.selectPageForDebug("appearance")
+    func modeWidths() -> [NSLayoutConstraint] {
+        let control = views(live.window!.contentView!).compactMap { $0 as? NSSegmentedControl }
+            .first { $0.accessibilityLabel() == "菜单栏显示方式" }
+        return control?.constraints.filter {
+            $0.firstAttribute == .width && $0.secondItem == nil && $0.constant == 270
+        } ?? []
+    }
+    live.window?.contentView?.layoutSubtreeIfNeeded()
+    let initialCount = modeWidths().count
+    for design in [DesignTheme.glass, .claude, .original] {
+        Theme.design = design
+        live.reloadForAppearance()
+        for page in ["alerts", "access", "run", "appearance"] { live.selectPageForDebug(page) }
+    }
+    live.window?.contentView?.layoutSubtreeIfNeeded()
+    // AppKit may also install its own sizing constraint at the same width.
+    check(modeWidths().count == initialCount &&
+          modeWidths().filter { $0.identifier == "settings-width" }.count == 1,
+          "rebuilding themes reuses a single menu mode width constraint")
     Theme.design = saved
     live.window?.orderOut(nil)
 }
@@ -841,7 +972,7 @@ let colored = settingsViews.compactMap { $0 as? QuotaTextField }
 let warn = colored.first { $0.accessibilityLabel() == "警戒阈值（%）" }!
 let danger = colored.first { $0.accessibilityLabel() == "危险阈值（%）" }!
 settings2.selectPageForDebug("alerts")
-check(warn.isHiddenOrHasHiddenAncestor, "advanced thresholds start hidden")
+check(!warn.isHiddenOrHasHiddenAncestor && !danger.isHiddenOrHasHiddenAncestor, "notification thresholds and danger level share one page")
 let initialFrame = settings2.window!.frame
 var stablePages = true
 var unneededScroll = false
@@ -855,7 +986,7 @@ for _ in 0..<10 {
         stablePages = stablePages && settings2.window!.frame == initialFrame && tab.selected
     }
 }
-check(!unneededScroll, "all six standard settings pages fit the visible height")
+check(!unneededScroll, "all five standard settings pages fit the visible height")
 let viewport = settingsViews.first { $0.identifier?.rawValue == "settings-content" }!
 for design in DesignTheme.allCases {
     Theme.design = design
@@ -868,21 +999,27 @@ for design in DesignTheme.allCases {
               "all rows above footer in " + design.title + "/" + tab.title)
     }
 }
-check(stablePages, "60 settings transitions preserve window frame and selection")
-tabs.first { $0.title == "通用" }!.performClick(nil)
+check(stablePages, "50 settings transitions preserve window frame and selection")
+tabs.first { $0.title == "通知与分级" }!.performClick(nil)
 check(!warn.isHiddenOrHasHiddenAncestor, "advanced thresholds remain editable")
 func submitNumber(_ field: NSTextField, _ input: String) {
     field.stringValue = input
     _ = field.sendAction(field.action, to: field.target)
 }
+let beforeThreshold = refreshRequests
 submitNumber(warn, "54.945605")
 check(warn.stringValue == "54.9" && ConfigStore().double("style.warningPercent", default: 0) == 54.9, "legacy precision agrees with persisted warning")
 let warningScale = settingsViews.compactMap { $0 as? NSSlider }.first { $0.accessibilityLabel() == "警戒阈值滑块" }!
 warningScale.doubleValue = 63.368674
 _ = warningScale.sendAction(warningScale.action, to: warningScale.target)
 check(warn.stringValue == "63.4" && warningScale.doubleValue == ConfigStore().double("style.warningPercent", default: 0), "slider, field and persisted threshold agree")
-let wells = settingsViews.compactMap { $0 as? NSColorWell }.sorted { $0.tag < $1.tag }
-let resetColors = settingsViews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "恢复主题额度颜色" }!
+submitNumber(warn, "")
+check(refreshRequests == beforeThreshold, "threshold edits never trigger quota collection")
+check(warn.stringValue == "63.4" && ConfigStore().double("style.warningPercent", default: 0) == 63.4, "empty warning restores the saved threshold")
+settings2.selectPageForDebug("appearance")
+let paletteViews = views(settings2.window!.contentView!)
+let wells = paletteViews.compactMap { $0 as? NSColorWell }.sorted { $0.tag < $1.tag }
+let resetColors = paletteViews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "恢复主题额度颜色" }!
 func switchPalette(_ design: DesignTheme) {
     Theme.design = design
     QuotaStyle.apply(service.config)
@@ -894,7 +1031,7 @@ for design in DesignTheme.allCases {
     switchPalette(design)
     palettes.insert(QuotaStyle.hex(wells[0].color))
 }
-check(palettes.count == 3 && !resetColors.isEnabled, "saved historical default follows all three designs")
+check(palettes.count == DesignTheme.allCases.count && !resetColors.isEnabled, "saved historical default follows all four designs")
 wells[0].color = Theme.hex(0x14B8A6)
 _ = wells[0].sendAction(wells[0].action, to: wells[0].target)
 switchPalette(.glass)
@@ -909,9 +1046,10 @@ submitNumber(warn, "1")
 check(Double(warn.stringValue) == 47, "out of range percent restores saved value")
 submitNumber(warn, "2")
 check(QuotaStyle.warningPercent == 2 && Double(danger.stringValue) == 1, "warning and danger boundaries stay ordered")
-let configureNames = settingsViews.compactMap { $0 as? NSButton }.filter { $0.title == "配置…" }.compactMap { $0.accessibilityLabel() }
-check(settingsViews.compactMap { $0 as? NSButton }.filter { $0.title == "配置…" }.allSatisfy { $0.isBordered && $0.fittingSize.height >= 24 }, "service configuration actions have a visible target at least 24 pt high")
-check(Set(configureNames).count == ProviderRegistry.ids.count, "every service configuration button identifies its provider")
+let serviceActions = settingsViews.compactMap { $0 as? NSButton }.filter { $0.title == "配置…" || $0.title == "账户管理…" }
+check(serviceActions.allSatisfy { $0.isBordered && $0.fittingSize.height >= 24 }, "service actions have a visible target at least 24 pt high")
+check(serviceActions.count == ProviderRegistry.ids.count && Set(serviceActions.compactMap { $0.accessibilityLabel() }).count == ProviderRegistry.ids.count, "one primary access path per provider")
+check(serviceActions.filter { $0.title == "配置…" }.map { $0.accessibilityLabel() } == ["配置 豆包"], "only the single-source service bypasses accounts")
 let dateButtons = views(historyRoot).compactMap { $0 as? NSButton }.filter { $0.isEnabled && $0.identifier?.rawValue.hasPrefix(String(todayKey.prefix(7))) == true }
 if dateButtons.count > 1 {
     for day in dateButtons.suffix(2) { _ = day.sendAction(day.action,to:day.target) }
@@ -990,6 +1128,25 @@ namedField("API Key").stringValue = "fixture-good"
 _ = accountSubmit.sendAction(accountSubmit.action,to:accountSubmit.target)
 waitFor { !cfg.string("providers.opencode.activeAccount").isEmpty }
 check(ConfigStore().string("providers.opencode.apiKey") == "fixture-good" && !cfg.string("providers.opencode.activeAccount").isEmpty,"verified account and mirror saved together")
+check(namedField("账户管理状态").stringValue == "已保存", "saving an account replaces the pending footer")
+check(namedField("API Key").stringValue.isEmpty, "saved secret is cleared from the hidden editor")
+check(cfg.string("providers.opencode.workspaceId").isEmpty, "a new Go account excludes the inactive Zen draft")
+do {
+    let previous = cfg.dictionary("providers.claude") ?? [:]
+    cfg.set("providers.claude", [:] as [String:Any])
+    try! cfg.save()
+    for index in 1...5 {
+        _ = try! accountStore.addAccount(for:"claude",label:"Example \(index)",credentials:["token":"fixture"])
+    }
+    let multi = AccountManagerWindowController(provider:"claude",service:service,onChanged:{})
+    let root = multi.window!.contentView!
+    check(labels(root).contains("Example 5") && labels(root).contains("当前"), "account list opens on the active account after page one")
+    let earlier = views(root).compactMap { $0 as? NSButton }.first { $0.title == "上一页" }
+    earlier?.performClick(nil)
+    check(labels(root).contains("Example 1"), "explicit pagination can leave the active account")
+    cfg.set("providers.claude",previous)
+    try! cfg.save()
+}
 let noteThreshold = cfg.double("notifications.percent",default:20)
 let originalColors = cfg.dictionary("style") ?? [:]
 submitNumber(warn, "60")
@@ -1083,14 +1240,53 @@ for offset in 3...242 {
 let stressed = periodLedger.latest(provider:"opencode")
 check(stressed?.activity == 242 && abs((stressed?.dailyTotals?["周期：5 小时"] ?? 0) - 1240) < 0.00001 && abs((stressed?.dailyTotals?["周期：本周"] ?? 0) - 44.2) < 0.00001,"480 history writes with resets and duplicates preserve each denominator")
 
+settings2.selectPageForDebug("services")
+do {
+    let root = settings2.window!.contentView!
+    root.layoutSubtreeIfNeeded()
+    func handles() -> [ServiceOrderHandle] {
+        views(root).compactMap { $0 as? ServiceOrderHandle }.sorted { $0.superview!.frame.minY < $1.superview!.frame.minY }
+    }
+    let rows = handles()
+    let before = ProviderRegistry.displayOrder(service.config.stringArray("providerOrder"))
+    check(rows.count == before.count && !views(root).contains { ($0 as? NSButton)?.title == "上移" || ($0 as? NSPopUpButton)?.accessibilityLabel() == "调整服务顺序" }, "one drag handle per service replaces the order picker")
+    let handle = rows[2]
+    let toggle = views(handle.superview!).compactMap { $0 as? AccentSwitch }.first!
+    let moved = before[2]
+    check(toggle.identifier?.rawValue == moved && !toggle.isDescendant(of:handle), "order and visibility share a row with independent hit targets")
+    func event(_ type: NSEvent.EventType, _ row: ServiceOrderHandle, top: Bool = false) -> NSEvent {
+        let point = row.convert(NSPoint(x: 8, y: row.bounds.midY), to: nil)
+        let y = top ? point.y + 6 : point.y
+        return NSEvent.mouseEvent(with: type, location: NSPoint(x: point.x, y: y), modifierFlags: [], timestamp: 0, windowNumber: settings2.window!.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    }
+    let initialRequests = refreshRequests
+    let original = service.config.stringArray("providerOrder")
+    func dragToFirst() {
+        handle.mouseDown(with: event(.leftMouseDown,handle))
+        handle.mouseDragged(with: event(.leftMouseDragged,rows[0],top:true))
+    }
+    dragToFirst()
+    handle.cancelOperation(nil)
+    handle.mouseUp(with: event(.leftMouseUp,rows[0],top:true))
+    check(ConfigStore().stringArray("providerOrder") == original, "cancelled drag does not write order")
+    dragToFirst()
+    check(service.config.stringArray("providerOrder") == original, "drag preview does not save intermediate positions")
+    handle.mouseUp(with: event(.leftMouseUp,rows[0],top:true))
+    let saved = ConfigStore().stringArray("providerOrder")
+    check(saved.first == moved && saved.count == before.count && handles().first === handle, "drop from third to first persists once and reuses the service row")
+    check(!handle.accessibilityPerformDecrement(), "cannot move beyond the first row")
+    toggle.isOn = false
+    _ = toggle.sendAction(toggle.action, to:toggle.target)
+    check(ConfigStore().stringArray("hiddenProviders").contains(moved) && ConfigStore().stringArray("providerOrder") == saved, "hiding a service keeps its position")
+    toggle.isOn = true
+    _ = toggle.sendAction(toggle.action, to:toggle.target)
+    check(!ConfigStore().stringArray("hiddenProviders").contains(moved) && handles().first === handle, "showing the service restores the same position")
+    check(handle.accessibilityPerformIncrement() && handles()[1] === handle, "accessibility movement reorders a service")
+    check(refreshRequests == initialRequests, "moving services never requests collection")
+    views(root).compactMap { $0 as? NSButton }.first { $0.title == "恢复默认顺序" }!.performClick(nil)
+    check(ConfigStore().stringArray("providerOrder") == ProviderRegistry.displayOrder([]), "reset matches initial provider order without changing visibility")
+}
 settings2.selectPageForDebug("menubar")
-let orderPicker = settingsViews.compactMap { $0 as? NSPopUpButton }.first { $0.accessibilityLabel() == "调整服务顺序" }!
-let up = settingsViews.compactMap { $0 as? NSButton }.first { $0.title == "上移" }!
-orderPicker.selectItem(at:2)
-_ = orderPicker.sendAction(orderPicker.action,to:orderPicker.target)
-let moved = orderPicker.selectedItem!.representedObject as! String
-for _ in 0..<2 { _ = up.sendAction(up.action,to:up.target) }
-check(ConfigStore().stringArray("providerOrder").first == moved && !up.isEnabled, "two keyboard-equivalent moves persist third service in first place")
 let systemMode = settingsViews.compactMap { $0 as? NSSegmentedControl }.first { $0.accessibilityLabel() == "菜单栏显示方式" }!
 let fixtureURL = URL(fileURLWithPath:fixture)
 let fixtureDir = fixtureURL.deletingLastPathComponent()
@@ -1108,16 +1304,25 @@ history.window!.contentView!.layoutSubtreeIfNeeded()
 check(history.window!.styleMask.contains(.resizable) && minSize.width < 840 && todayCell?.accessibilityLabel()?.contains("\\n") == false,"narrow resizable history with compact date accessibility names")
 history.window!.makeKeyAndOrderFront(nil)
 let countDays: () -> Int = {
-    views(historyRoot).compactMap { $0 as? NSButton }.filter { $0.identifier?.rawValue.hasPrefix(String(todayKey.prefix(7)) + "-") == true }.count
+    views(historyRoot).compactMap { $0 as? NSButton }.filter { ($0.identifier?.rawValue).flatMap { historyDateFormat.date(from: $0) } != nil }.count
 }
 let originalDayCount = countDays()
+let recentDays = Set(views(historyRoot).compactMap { ($0 as? NSButton)?.identifier?.rawValue })
+check((0..<35).allSatisfy { recentDays.contains(HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -$0, to: start)!)) }, "all 35 days through today are reachable without month navigation")
+func shiftSelection(_ name: String) {
+    views(historyRoot).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == name }?.performClick(nil)
+}
+shiftSelection("前一天")
+let priorDate = Calendar.current.date(byAdding: .day, value: -1, to: start)!
+check(labels(historyRoot).contains("\(Calendar.current.component(.month, from: priorDate))月\(Calendar.current.component(.day, from: priorDate))日"), "previous day moves across a month boundary when necessary")
+shiftSelection("后一天")
+check(views(historyRoot).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "后一天" }?.isEnabled == false, "cannot navigate into tomorrow")
 var intactGrid = true
 var readableDetail = true
 for i in 0..<30 {
     history.window!.setContentSize(i.isMultiple(of:2) ? minSize : NSSize(width:900,height:580))
-    for title in ["Codex", "整体历史"] {
-        guard let item = historyMenu.item(withTitle:title), let action = item.action else { intactGrid = false; continue }
-        _ = NSApp.sendAction(action,to:item.target,from:item)
+    for _ in 0..<2 {
+        history.refreshForExternalSnapshot()
         historyRoot.layoutSubtreeIfNeeded()
         if let strip = views(historyRoot).first(where: { $0.identifier?.rawValue == "history-weekdays" }) as? NSStackView {
             for cell in views(historyRoot).compactMap({ $0 as? NSButton }) {
@@ -1129,13 +1334,13 @@ for i in 0..<30 {
         }
         let viewport = views(historyRoot).compactMap { $0 as? NSScrollView }.first
         readableDetail = readableDetail && (viewport?.contentSize.height ?? 0) >= 120
-        intactGrid = intactGrid && countDays() == originalDayCount && originalDayCount >= 28
+        intactGrid = intactGrid && countDays() == originalDayCount && originalDayCount == HistoryStore.retentionDays
     }
 }
 history.window!.orderOut(nil)
-check(readableDetail, "day detail keeps a usable viewport through service navigation and resizing")
+check(readableDetail, "day detail keeps a usable viewport through refreshing and resizing")
 check(intactGrid,"60 visible history transitions while resizing preserve every date cell")
-check(labels(historyRoot).contains("轻轻路过") && labels(historyRoot).contains("卷王模式"),"history uses original rating vocabulary")
+check(["零消耗","<10%","10–<30%","≥30%","仅用量"].allSatisfy(labels(historyRoot).contains),"history shows numeric bands and distinguishes unscaled spend")
 QuotaStyle.warningPercent = 45
 QuotaStyle.dangerPercent = 20
 let edgeCases: [(Double,QuotaSeverity)] = [(19.9,.critical),(20,.critical),(20.1,.tight),(45,.tight),(45.1,.healthy)]
@@ -1147,43 +1352,28 @@ check(missingDay.map { cell in
 } == true, "calendar cell contains only its day number")
 let baseTextFields = views(settingsRoot).compactMap { $0 as? QuotaTextField }
 check(baseTextFields.filter { $0.accessibilityLabel()?.contains("阈值") == true }.count == 5, "all five numeric thresholds share one native editing control")
-// Exercise the disclosure through its native buttons in a disposable two-day history.
-let yesterday = Calendar.current.date(byAdding:.day,value:-1,to:start)!
-let priorKey = HistoryStore.dayKey(yesterday)
-let zeroDays = [priorKey,todayKey].map { key -> UsageHistoryEntry in
-    var entry = UsageHistoryEntry(date:key,provider:"codex")
-    entry.dailyTotals = ["周期：本周":0]
-    return entry
-}
-try! JSONEncoder().encode(zeroDays).write(to:HistoryStore.shared.fileURL)
-let disclosureWindow = HistoryWindowController()
-let disclosureRoot = disclosureWindow.window!.contentView!
-func historyButton(_ matches: (NSButton) -> Bool) -> NSButton? {
-    views(disclosureRoot).compactMap { $0 as? NSButton }.first(where:matches)
-}
-func disclosure(_ prefix: String) -> NSButton? { historyButton { $0.title.hasPrefix(prefix + "零消耗服务") } }
-func selectYesterday() {
-    if priorKey.prefix(7) != todayKey.prefix(7) { historyButton { $0.accessibilityLabel() == "上个月" }?.performClick(nil) }
-    historyButton { $0.identifier?.rawValue == priorKey }?.performClick(nil)
-}
-func selectToday() { historyButton { $0.accessibilityLabel() == "回到今天" }?.performClick(nil) }
-disclosureWindow.showWindow(nil)
-check(disclosure("展开") != nil,"history opens with zero services folded")
-disclosure("展开")?.performClick(nil)
-selectYesterday()
-check(disclosure("收起") != nil && labels(disclosureRoot).contains("0%"),"expanded zero rows stay visible on another date")
-selectToday()
-disclosureWindow.refreshForExternalSnapshot()
-check(disclosure("收起") != nil,"return and refresh preserve expanded zero rows")
-disclosure("收起")?.performClick(nil)
-selectYesterday()
-check(disclosure("展开") != nil && !labels(disclosureRoot).contains("0%"),"manually folded zero rows stay folded on another date")
-disclosure("展开")?.performClick(nil)
-disclosureWindow.close()
-disclosureWindow.refreshForExternalSnapshot()
-disclosureWindow.showWindow(nil)
-check(disclosure("展开") != nil,"reopening the history window starts folded")
-disclosureWindow.close()
+// Zero, unknown and missing readings must remain distinguishable in a single list.
+var dayZero = UsageHistoryEntry(date: todayKey, provider: "codex")
+dayZero.dailyTotals = ["周期：本周":0]
+var balanceOnly = UsageHistoryEntry(date: todayKey, provider: "doubao", balance: 250)
+balanceOnly.balanceUnit = "额度"
+try! JSONEncoder().encode([dayZero,balanceOnly]).write(to:HistoryStore.shared.fileURL)
+let overallHistory = HistoryWindowController()
+let overallRoot = overallHistory.window!.contentView!
+check(labels(overallRoot).contains("0%") && labels(overallRoot).contains("仅有余额") && labels(overallRoot).contains("250 额度"), "zero and balance-only days are visible together")
+overallRoot.layoutSubtreeIfNeeded()
+let ledgerRows = views(overallRoot).compactMap { $0 as? NSStackView }.filter{ $0.identifier?.rawValue == "ledger-row" }
+let ledgerHeader = views(overallRoot).compactMap { $0 as? NSStackView }.first { $0.identifier?.rawValue == "ledger-header" }!
+check(ledgerRows.count == 2 && ledgerRows.allSatisfy { row in
+    zip(row.arrangedSubviews.dropFirst(), ledgerHeader.arrangedSubviews.dropFirst()).allSatisfy { a, b in
+        abs(a.convert(a.bounds,to:overallRoot).maxX - b.convert(b.bounds,to:overallRoot).maxX) < 1
+    }
+}, "daily usage and balances align with the ledger headers")
+let tokenCard = views(overallRoot).first { $0.identifier?.rawValue == "token-card" }!
+check(tokenCard.enclosingScrollView == nil && views(tokenCard).contains { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true } && labels(tokenCard).contains("其中缓存"), "local trend and counters live together outside the service scroll view")
+overallHistory.refreshForExternalSnapshot()
+check(!views(overallRoot).contains { ($0 as? NSButton)?.title.contains("零消耗服务") == true }, "refresh keeps zero rows inline")
+overallHistory.close()
 // Compare accounting paths when an old service sample arrives in a new envelope.
 let faultLedger = HistoryStore(configURL: URL(fileURLWithPath: fixture).deletingLastPathComponent()
     .appendingPathComponent("fault-ledger/config.json"))
@@ -1221,6 +1411,375 @@ let jitter = (0...101).map { ($0, 18 + $0 % 2, 1000) }
 check(replayCodex("codex-jitter", jitter) == 1, "51 rebounds to 19 percent count once across restarts")
 check(replayCodex("codex-reset", [(0, 90, 10), (5, 95, 10), (11, 2, 1000), (12, 3, 1000)]) == 8, "confirmed reset counts five plus two plus one")
 check(replayCodex("codex-restart", [(0, 18, 1000), (1, 19, 1000), (1, 19, 1000), (2, 19, 1000)]) == 1, "restart with duplicate and unchanged samples")
+do {
+    let log = HistoryStore(configURL: URL(fileURLWithPath: fixture).deletingLastPathComponent().appendingPathComponent("rollover/config.json"))
+    func record(_ seconds: Double, _ short: Double, _ weekly: Double, _ balance: Double) {
+        let data = [provider("codex", [window("5 小时", short), window("本周", weekly)]),
+                    provider("deepseek", [credit(String(balance), "CNY")], ["balance": balance])]
+        log.record(snapshot: snap(data, seconds), now: start.addingTimeInterval(seconds))
+    }
+    record(-100, 20, 90, 100)
+    record(-60, 20, 90, 50)
+    record(1, 20, 85, 50)
+    record(5, 20, 84, 40)
+    check(log.latest(provider:"codex")?.dailyTotals?["周期：本周"] == 6, "weekly baseline is independent across midnight")
+    check(log.latest(provider:"deepseek")?.consumptionPercent == 20, "daily opening amount is from this day")
+    for (i, sample) in [(1000,90),(900,190),(400,0),(395,5)].enumerated() {
+        let data = provider("workbuddy", [credit(String(sample.0))], ["balance":sample.0, "consumed":sample.1])
+        log.record(snapshot:snap([data],Double(i)), now:start.addingTimeInterval(Double(i)))
+    }
+    check(log.latest(provider:"workbuddy")?.dailyTotals?["积分"] == 105, "a counter reset is not wallet spending")
+    var day = UsageHistoryEntry(date:todayKey, provider:"codex")
+    day.dailyTotals = ["周期：5 小时":0, "周期：本周":5]
+    check(HistoryWindowController.consumptionLines(day) == ["本周 5%"], "calendar heat and detail use the same positive period")
+    for (offset, left, end) in [(-80.0,10.0,-10.0),(0,92,604790)] {
+        let meter = window("本周",left).merging(["resetAt":start.addingTimeInterval(end).timeIntervalSince1970 * 1000]) { _,new in new }
+        log.record(snapshot:snap([provider("claude",[meter])],offset),now:start.addingTimeInterval(offset))
+    }
+    check(log.latest(provider:"claude")?.dailyTotals?["周期：本周"] == 8, "first confirmed rollover credits the new window")
+    let test = QuotaPopoverViewController(service:service)
+    _ = test.view
+    func sample(_ weekly:Double, offline:Bool = false) -> QuotaSnapshot {
+        snap([provider("claude",[window("5 小时",82),window("本周",weekly)],["cached":offline,"plan":"pro"])])
+    }
+    test.update(snapshot:sample(65),error:nil,isRefreshing:false)
+    test.update(snapshot:sample(65,offline:true),error:nil,isRefreshing:false,isOffline:true)
+    check(labels(test.view).contains(where:{$0.contains("离线")}), "same numbers still update connectivity")
+    let closed = sample(0)
+    test.update(snapshot:closed,error:nil,isRefreshing:false)
+    check(labels(test.view).contains("0%") && labels(test.view).contains("本周剩余"), "secondary exhaustion becomes visible after same first window")
+    check(closed.menuBarItem(for:"claude")?.value == "0" && closed.providers[0].hasExpandableDetails, "menu and disclosure include Claude weekly exhaustion")
+    check(closed.providers[0].displayPlan != "Pro 200", "non-Codex plans do not inherit Codex price tiers")
+    test.update(snapshot:snap([provider("workbuddy",[credit("30")],["consumed":20])]),error:nil,isRefreshing:false)
+    test.update(snapshot:snap([provider("workbuddy",[credit("130")],["consumed":20])]),error:nil,isRefreshing:false)
+    check(labels(test.view).contains("130"), "same spend still updates balance after a top-up")
+    settings.selectPageForDebug("services")
+    settingsRoot.layoutSubtreeIfNeeded()
+    let centers = views(settingsRoot).compactMap { $0 as? AccentSwitch }.filter { !$0.isHiddenOrHasHiddenAncestor }.map { $0.convert($0.bounds,to:settingsRoot).midX }
+    check(centers.count >= 7 && (centers.max()! - centers.min()!) <= 1, "service visibility toggles share one column")
+}
+
+do {
+    let db = usageHome.appendingPathComponent(".local/share/opencode/opencode.db")
+    try! FileManager.default.createDirectory(at: db.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let sqlite = Process()
+    sqlite.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    sqlite.arguments = [db.path, """
+        CREATE TABLE session_message(type TEXT, time_created INTEGER, data TEXT);
+        INSERT INTO session_message VALUES
+            ('assistant', \(now), '{"cost":2,"tokens":{"input":101,"output":13,"cacheRead":20}}'),
+            ('user', \(now), '{"cost":9}'), ('assistant', \(now+60000), '{"cost":10}'),
+            ('assistant', \(now), 'bad');
+        """]
+    try! sqlite.run()
+    sqlite.waitUntilExit()
+    let result = LocalUsageStore(home: usageHome).summarySync(for: HistoryStore.dayKey(Date()), providers: ["opencode"])
+    check(sqlite.terminationStatus == 0 && result.tokens == 114 && result.costUSD == 2 && result.cachedTokens == 20, "calendar accepts OpenCode message schema, skips malformed, future and user rows")
+    let expired = provider("claude", [], ["status": "error", "error": "登录已过期"])
+    check(NotificationService.credentialMessage(for: expired) != nil, "expired login text triggers credential notice")
+}
+
+do {
+    let testHome = usageHome.appendingPathComponent("archive")
+    let file = testHome.appendingPathComponent("config.json")
+    let dir = FileBackup.directory(for: file)
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let note = dir.appendingPathComponent("config-notes.json")
+    for url in [file, note] {
+        try! Data("{}".utf8).write(to: url)
+        try! FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: url.path)
+    }
+    let first = FileBackup.backupBeforeWrite(file, now: start)
+    check(first != nil && FileBackup.backupBeforeWrite(file, now: start.addingTimeInterval(5)) == nil, "backup throttle uses copy time even for old files")
+    for i in 1...21 { _ = FileBackup.backupBeforeWrite(file, now: start.addingTimeInterval(Double(i * 3700))) }
+    check(FileManager.default.fileExists(atPath: note.path) && (try? FileManager.default.contentsOfDirectory(atPath: dir.path).count) == 21, "retention keeps twenty app copies and leaves unrelated JSON alone")
+    let rollout = usageDir.appendingPathComponent("rollout-reordered.jsonl")
+    let event = #"{"timestamp":"\#(usageStamp)","type":"event_msg","payload":{"padding":"\#(String(repeating:"a",count:800))","info":{"last_token_usage":{"total_tokens":100}},"type":"token_count"}}"#
+    try! event.write(to: rollout, atomically: true, encoding: .utf8)
+    let scanned = LocalUsageStore(home: usageHome).summarySync(for: usageDay, providers: ["codex"])
+    check(scanned.tokens == spillToday.tokens + 100, "reordered Codex event beyond 512 bytes contributes once")
+    let padded = event.replacingOccurrences(of: String(repeating: "a", count: 800),
+                                             with: String(repeating: "b", count: (2 << 20) + 17))
+    let splitEvents = String(repeating: "x", count: (1 << 20) - 1) + "\n" + padded + "\r\n" + event
+    try! splitEvents.write(to: rollout, atomically: true, encoding: .utf8)
+    let split = LocalUsageStore(home: usageHome).summarySync(for: usageDay, providers: ["codex"])
+    check(split.tokens == spillToday.tokens + 200, "multi-megabyte Codex rows, CRLF and unterminated final row count once after invalid data")
+
+    let block = 256 * 1024
+    func acrossBoundary(_ line: String, _ marker: String) -> String {
+        let prefix = line[..<line.range(of: marker)!.lowerBound].utf8.count
+        return String(repeating: " ", count: block - prefix - 5) + line
+    }
+    let tokens = acrossBoundary(event, "token_count")
+    let model = acrossBoundary(usageLines[0].replacingOccurrences(of: "gpt-test", with: "split-model"), "thread_settings_applied")
+    let aligned = tokens + String(repeating: " ", count: block * 2 - tokens.utf8.count - 1) + "\n"
+    let other = String(repeating: "z", count: block * 3 - 1) + "\n"
+    try! (aligned + other + model).write(to: rollout, atomically: true, encoding: .utf8)
+    let crossed = LocalUsageStore(home: usageHome).summarySync(for: usageDay, providers: ["codex"])
+    check(crossed.tokens == spillToday.tokens + 100 && crossed.models.contains("split-model"),
+          "markers split between reads survive long unrelated lines and an exact block ending")
+    let early = usageLines[1] + String(repeating: " ", count: block * 2)
+    try! (early + "\n" + event).write(to: rollout, atomically: true, encoding: .utf8)
+    check(LocalUsageStore(home: usageHome).summarySync(for: usageDay, providers: ["codex"]).tokens == spillToday.tokens + 1200,
+          "early marker survives later blocks without hiding the following event")
+}
+
+check(quotaPercentText(20.1) == "20.1" && quotaPercentText(45.1) == "45.1", "threshold rounding cannot change the displayed severity")
+check(snap([provider("claude", [])]).menuBarItem(for: "claude")?.value == "–", "unavailable limit shows a dash instead of zero")
+let otherLimit = snap([provider("codex",[window("5 小时",72),window("本周",6)])]).menuBarItem(for:"codex")
+check(otherLimit?.value == "72" && otherLimit?.tooltip.contains("本周剩 6%") == true, "menu names secondary risk without replacing a usable short window")
+settings.selectPageForDebug("appearance")
+let paletteWells = views(settingsRoot).compactMap { $0 as? NSColorWell }
+check(paletteWells.count == 3 && paletteWells.allSatisfy { !$0.isHiddenOrHasHiddenAncestor },
+      "all three quota colors are visible without disclosure")
+check(!views(settingsRoot).contains { ($0 as? NSButton)?.accessibilityLabel() == "展开或收起额度颜色" },
+      "no redundant disclosure for inline colors")
+do {
+    let storeA = AccountStore()
+    let storeB = AccountStore()
+    let one = try storeA.addAccount(for: "trae", label: "Sample-A", credentials: ["edition": "cn"])
+    let stale = ConfigStore()
+    stale.set("providers.trae.accounts", [])
+    let two = try storeB.addAccount(for: "trae", label: "Sample-B", credentials: ["edition": "sg"])
+    do {
+        try stale.save()
+        check(false, "conflicting account array is rejected under the writer lock")
+    } catch AccountStoreError.invalidFields {
+        check(true, "conflicting account array is rejected under the writer lock")
+    }
+    let both = AccountStore().accounts(for: "trae").map(\.id)
+    check(both.contains(one.id) && both.contains(two.id), "two settings instances adding accounts retain both changes")
+    try storeB.removeAccount(withID: two.id, for: "trae")
+    let replacement = try storeB.addAccount(for: "trae", label: "Sample-B", credentials: ["edition": "sg"])
+    check(replacement.id != two.id, "recreated accounts never inherit another balance baseline")
+    for (index, item) in [("A",100),("A",90),("B",60),("A",80)].enumerated() {
+        let current = provider("deepseek", [credit(String(item.1), "CNY")], ["localAccountID":"sample-"+item.0, "balance":item.1])
+        UsageTracker.shared.record(snapshot: snap([current], 80000 + Double(index)))
+    }
+    check(UsageTracker.shared.todaySpent(for: "deepseek") == 20, "spending survives a switch away and back without mixing accounts")
+} catch { check(false,"isolated account edits succeed") }
+
+// Transient presentation must never own the model, target or hit area.
+do {
+    let testService = QuotaService(publishWidgets: false)
+    testService.config.set("providerOrder", ["codex","codex","opencode"])
+    let testPanel = QuotaPopoverViewController(service: testService)
+    let host = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    host.contentViewController = testPanel
+    host.alphaValue = 0
+    host.isReleasedWhenClosed = false
+    testPanel.availableHeight = 850
+    let state = snap([provider("codex", [window("5 小时", 82),window("本周",72)]),
+                      provider("opencode",[window("5 小时",22),window("本周",37)])])
+    func refreshRows() {
+        testPanel.update(snapshot: state, error: nil, isRefreshing: false)
+        host.setContentSize(testPanel.preferredContentSize)
+    }
+    func testRows() -> [ProviderRowView] { views(testPanel.view).compactMap { $0 as? ProviderRowView } }
+    refreshRows()
+    host.orderBack(nil)
+    testPanel.setPanelVisible(true)
+    let closed = testPanel.preferredContentSize
+    check(testRows().count == 2, "duplicate provider order entries cannot duplicate visible services")
+    let first = testRows().first!
+    let button = first.toggleButton
+    func tap() { _ = button.sendAction(button.action, to: button.target) }
+    tap()
+    check(testPanel.preferredContentSize.height > closed.height, "expand commits new height immediately")
+    refreshRows()
+    check(testRows().first === first && button.accessibilityLabel() == "收起 Codex", "unchanged poll preserves disclosure button and keyboard target")
+    tap()
+    check(testPanel.preferredContentSize == closed && button.accessibilityLabel() == "展开 Codex", "collapse restores original height and state without a delayed completion")
+    for _ in 0..<60 { tap() }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.32))
+    check(testPanel.preferredContentSize == closed && testRows().count == 2 &&
+          button.layer?.animation(forKey:"aqb.reveal") == nil && button.alphaValue == 1,
+          "60 interrupted disclosures finish closed with no stuck transition")
+    testPanel.setPanelVisible(false)
+    check(testRows().isEmpty, "dismissed quota panel releases rendered provider rows")
+    refreshRows()
+    check(testRows().count == 2, "reopening with the same snapshot restores both rows")
+    host.orderOut(nil)
+    let hidden = NSView()
+    QuotaMotion.page(hidden, forward:true)
+    check(hidden.layer?.animationKeys()?.isEmpty != false, "offscreen pages never start transitions")
+    let log = HistoryWindowController()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+    let root = log.window!.contentView!
+    let previous = labels(root)
+    log.refreshForExternalSnapshot()
+    check(!previous.contains("正在读取…") && !labels(root).contains("正在读取…"), "history refresh retains token summary until replacement is ready")
+}
+
+do {
+    weak var oldHistory: HistoryWindowController?
+    weak var oldSettings: SettingsWindowController?
+    let yesterday = HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: Date())!)
+    var savedDay = ""
+    var page = -1
+    autoreleasepool {
+        var h: HistoryWindowController? = HistoryWindowController(selectedDay: yesterday)
+        oldHistory = h
+        h?.onClose = { savedDay = h?.selectedDay ?? ""; h = nil }
+        h?.window?.close()
+        var s: SettingsWindowController? = SettingsWindowController(service: service, checkin: CheckinService(service: service),
+            onSaved: {}, onOpenSetup: { _ in }, onAppearanceChanged: {}, onCheckin: {}, initialPage: 3)
+        oldSettings = s
+        s?.onClose = { page = s?.selectedPage ?? -1; s = nil }
+        s?.window?.close()
+    }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+    check(savedDay == yesterday && oldHistory == nil, "history closes without retaining its controller and preserves the day")
+    check(page == 3 && oldSettings == nil, "settings closes without retaining its controller and preserves the page")
+    let invalid = HistoryWindowController(selectedDay: "invalid")
+    check(invalid.selectedDay == HistoryStore.dayKey(Date()), "an expired or invalid history selection falls back to today")
+    let invalidPage = SettingsWindowController(service: service, checkin: CheckinService(service: service),
+        onSaved: {}, onOpenSetup: { _ in }, onAppearanceChanged: {}, onCheckin: {}, initialPage: -1)
+    check(invalidPage.selectedPage == 0, "invalid saved settings page falls back to general")
+}
+
+do {
+    let route = ConfigStore()
+    route.set("hiddenProviders", [String]())
+    route.set("providers.doubao.enabled", true)
+    route.set("providers.doubao.cookie", "  Cookie:  ")
+    check(QuotaService.needsDoubaoReader(route), "empty header keeps slow screen reader isolated")
+    route.set("providers.doubao.cookie", "fixture")
+    check(!QuotaService.needsDoubaoReader(route), "ordinary Doubao API shares the main collection")
+    route.set("providers.doubao.cookie", "")
+    route.set("hiddenProviders", ["doubao"])
+    check(!QuotaService.needsDoubaoReader(route), "hidden Doubao starts no secondary collector")
+    route.set("hiddenProviders", [String]())
+    route.set("providers.doubao.enabled", false)
+    check(!QuotaService.needsDoubaoReader(route), "disabled Doubao starts no secondary collector")
+
+    var plan = RefreshSchedule()
+    let now = Date()
+    plan.record(at: now, fullRefresh: true, seconds: 300, balanceEnabled: true)
+    check(plan.next == now.addingTimeInterval(60), "balance sample scheduled directly at 60 seconds")
+    for i in 1...4 {
+        plan.record(at: now.addingTimeInterval(Double(i * 60)), fullRefresh: false, seconds: 300, balanceEnabled: true)
+    }
+    check(plan.next == plan.full && plan.full == now.addingTimeInterval(300), "balance checks never postpone full refresh")
+    plan.record(at: now, fullRefresh: true, seconds: 300, balanceEnabled: false)
+    check(plan.next == now.addingTimeInterval(300), "disabled balance provider adds no intervening wakeups")
+    plan.record(at: now, fullRefresh: true, seconds: -1, balanceEnabled: true)
+    check(plan.next == now.addingTimeInterval(30), "invalid intervals cannot produce a busy loop")
+}
+
+do {
+    let store = LocalUsageStore(home: usageHome)
+    let days = [usageDay, HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: start)!)]
+    var unwantedCallback = false
+    let cancelled = store.summaries(for: days, providers: ["codex"]) { _ in unwantedCallback = true }
+    cancelled.cancel()
+    var batch = [String: LocalUsageSummary]()
+    let request = store.summaries(for: days + days, providers: ["codex", "opencode"]) { batch = $0 }
+    waitFor { batch.count == 2 }
+    check(!unwantedCallback && !request.isCancelled, "cancelled calendar request cannot publish stale results")
+    check(batch.count == 2 && days.allSatisfy { day in
+        let row = batch[day]
+        let expected = store.summarySync(for: day)
+        return row?.tokens == expected.tokens && row?.cachedTokens == expected.cachedTokens &&
+            row?.models == expected.models && row?.costUSD == expected.costUSD
+    }, "duplicate dates in one calendar load match single-day totals")
+    var empty = false
+    _ = store.summaries(for: [], providers: []) { empty = $0.isEmpty }
+    waitFor { empty }
+    check(empty && store.summarySync(for: usageDay, providers: []).isEmpty, "empty grids and disabled providers report no usage")
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+    let morning = calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 6))!
+    func due(_ hour: Int, _ completed: Bool) -> TimeInterval {
+        CheckinService.nextCheck(at: morning, hour: hour, completed: completed, calendar: calendar).timeIntervalSince(morning)
+    }
+    check(due(9, false) == 3*3600 + 60, "no quarter-hour polling before the scheduled hour")
+    check(due(9, true) == 27*3600 + 60 && due(0, true) == 18*3600 + 60, "completed check-in sleeps through year rollover")
+    check(due(5, false) == 900 && due(-1, false) == 900 && due(24, false) == 900, "retry and invalid hours do not create a busy loop")
+
+    let example = snap([provider("opencode", [weekly83,window("5 小时",96)])])
+    let test = QuotaPopoverViewController(service: service)
+    _ = test.view
+    test.update(snapshot: example, error: nil, isRefreshing: false)
+    test.expandForSnapshot("opencode")
+    test.setPanelVisible(false)
+    check(!views(test.view).contains { $0 is ProviderRowView }, "hidden panel releases all provider rows")
+    test.availableHeight = 700
+    test.update(snapshot: example, error: nil, isRefreshing: false)
+    check(views(test.view).contains { ($0 as? NSButton)?.accessibilityLabel() == "收起 OpenCode" },
+          "reopened quota panel preserves expansion")
+}
+
+do {
+    let oldTheme = Theme.design, oldAppearance = NSApp.appearance
+    let service = QuotaService(publishWidgets:false)
+    QuotaStyle.apply(service.config)
+    let panel = QuotaPanelController(service:service)
+    let sample = [
+        provider("opencode",[window("5 小时",100),window("本周",72),window("本月",33)],["serviceStatus":"degraded"]),
+        provider("codex",[window("5 小时",64),window("本周",79),window("本月",18)],["serviceStatus":"degraded"]),
+        provider("workbuddy",[credit("3302")]),provider("trae",[credit("2478.02")]),
+        provider("doubao",[credit("13351")]),provider("deepseek",[credit("0.27","CNY")])
+    ]
+    service.config.set("providerOrder",sample.map(\.id))
+    let data = snap(sample)
+    let formatter = NumberFormatter()
+    formatter.numberStyle = .decimal
+    let integer = formatter.string(from:2478)! + formatter.decimalSeparator
+    check(sample[3].displayPrimaryValue == integer+"02" && provider("trae",[credit("2478.00")]).displayPrimaryValue == integer+"00",
+          "grouping preserves wallet precision")
+    let host = NSWindow(contentRect:NSRect(x:0,y:0,width:380,height:550),styleMask:.borderless,backing:.buffered,defer:false)
+    host.contentViewController = panel
+    func tiles() -> [QuotaTile] { views(panel.view).compactMap { $0 as? QuotaTile } }
+    for design in DesignTheme.allCases {
+        for mode in [NSAppearance.Name.aqua, .darkAqua] {
+            Theme.design = design
+            NSApp.appearance = NSAppearance(named:mode)
+            host.appearance = NSApp.appearance
+            let key = design.title + "/" + mode.rawValue
+            panel.update(snapshot:data,error:nil,isRefreshing:false)
+            panel.updateCheckin(status:"今日待签到",detail:"",done:false,running:false)
+            host.setContentSize(panel.preferredContentSize)
+            panel.view.layoutSubtreeIfNeeded()
+            let current = tiles()
+            check(current.map { $0.item.provider.id } == sample.map(\.id) && panel.view.frame.width == 380, key+" services and width")
+            check(current.allSatisfy { tile in
+                guard let parent = tile.superview else { return false }
+                return parent.bounds.contains(tile.frame) && current.allSatisfy { $0 === tile || !$0.frame.intersects(tile.frame) }
+            },key+" non-overlapping targets")
+            check(current.first?.windows.first?.remainingPercent == (design == .claude ? 33 : 100) &&
+                  current.first?.windows.count == 3,key+" period priority")
+            var resampled = sample
+            resampled[0].sampledAt = "2026-12-13T00:01:00Z"
+            panel.update(snapshot:snap(resampled),error:nil,isRefreshing:false)
+            panel.update(snapshot:nil,error:nil,isRefreshing:true)
+            check(tiles().first === current.first,key+" refresh preserves rows")
+            panel.update(snapshot:data,error:nil,isRefreshing:false)
+            if let first = current.first {
+                _ = first.sendAction(first.action,to:first.target)
+                panel.view.layoutSubtreeIfNeeded()
+                check(views(panel.view).contains { ($0 as? ProviderRowView)?.providerID == "opencode" && $0.bounds.height > 20 },key+" opens details")
+                check(panel.closeDetails() && !panel.closeDetails(),key+" dismisses details")
+            }
+            panel.setPanelVisible(false)
+            check(tiles().isEmpty && !views(panel.view).contains { $0 is ProviderRowView },key+" closes cleanly")
+        }
+    }
+    let extreme = provider("codex",[window("本月",0),window("本周",0.4),window("5 小时",99.9),["label":"每日","kind":"percent"]])
+    let readout = QuotaReadout(extreme)
+    check(readout.ordered(for:.glass).first?.remainingPercent == 0 && readout.ordered(for:.claude).first?.remainingPercent == 0 &&
+          readout.summary.contains("每日 未知") && readout.summary.contains("<1%") && readout.summary.contains(">99%"),"unknown, exhausted and fractional periods stay distinct")
+    panel.availableHeight = 235
+    panel.update(snapshot:data,error:nil,isRefreshing:false)
+    check(tiles().isEmpty && panel.preferredContentSize.height <= 235 && views(panel.view).contains { $0 is ProviderRowView },"short screen uses paginated services")
+    panel.setPanelVisible(false)
+    host.contentViewController = nil
+    NSApp.appearance = oldAppearance
+    Theme.design = oldTheme
+}
+
 exit(failures == 0 ? 0 : 1)
 
 

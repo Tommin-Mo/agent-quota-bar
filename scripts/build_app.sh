@@ -3,10 +3,8 @@ set -euo pipefail
 
 # ── 版本号唯一来源 ───────────────────────────────────────────────
 # Info.plist 的 CFBundleShortVersionString / CFBundleVersion 由这两个变量生成。
-# 注意：设置窗口左上角的 "v0.4" 仍是 Swift 源码里的静态文案
-# （SettingsWindowController.swift），不归本脚本管，发版时需同步。
-VERSION="0.9.4"
-BUILD="37"
+VERSION="1.0.0"
+BUILD="59"
 
 BUNDLE_ID="com.tommin.agentquotabar"
 
@@ -154,6 +152,12 @@ cat > "$STAGE/Contents/Info.plist" <<PLIST
     <string>$BUILD</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <!-- Prefer returning idle pages in the long-lived menu bar process. -->
+    <key>LSEnvironment</key>
+    <dict>
+        <key>MallocSpaceEfficient</key>
+        <string>1</string>
+    </dict>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>

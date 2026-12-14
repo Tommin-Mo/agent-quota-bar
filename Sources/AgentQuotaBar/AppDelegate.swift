@@ -1,7 +1,6 @@
 import AppKit
 
 extension Notification.Name {
-    static let quotaUpdated = Notification.Name("AgentQuota.quotaUpdated")
     static let quotaSettingsChanged = Notification.Name("AgentQuota.settingsChanged")
 }
 
@@ -19,13 +18,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var checkin = CheckinService(service: service)
     private var scheduler: RefreshScheduler!
     private var checkinTimer: Timer?
-    private var offlineTimer: Timer?
     private let menuProgress = MenuBarProgressView()
     private lazy var networkMonitor = NetworkMonitor()
-    private var popoverController: QuotaPopoverViewController!
+    private var popoverController: QuotaPanelController!
     private var settingsController: SettingsWindowController?
+    private var settingsFrame: NSRect?
+    private var settingsPage = 0
+    private var historyFrame: NSRect?
+    private var historyDay = ""
     private var setupControllers: [String: SetupWindowController] = [:]
     private var activeProviderID: String?
+    private var displayedProviderID: String?
+    private var displayedIcon: MenuBarIcon?
     private var lastUsage: [String: ProviderUsageSnapshot] = [:]
     private var lastSwitchAt = Date.distantPast
     private var lastMenuBarMode: String?
@@ -33,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let switchCooldown: TimeInterval = 2
     private var didPopoverSnapshot = false
     private var didDebugPopover = false
+    private var historyTimestamp: String?
     private var historyController: HistoryWindowController?
     private var didStatusSnapshot = false
     private var didIconPreview = false
@@ -61,55 +66,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.imageScaling = .scaleProportionallyDown
         }
 
-        popoverController = QuotaPopoverViewController(service: service)
-        popoverController.onConfigure = { [weak self] provider in
+        popoverController = QuotaPanelController(service: service)
+        let actions = popoverController.compact
+        actions.onConfigure = { [weak self] provider in
             self?.closePopover()
-            self?.openSetup(provider: provider)
+            if ProviderRegistry.provider(withID: provider)?.supportsMultipleAccounts == true {
+                self?.openSettings()
+                self?.settingsController?.showServicesPage()
+                self?.settingsController?.manageAccounts(for: provider)
+            } else {
+                self?.openSetup(provider: provider)
+            }
         }
-        popoverController.onSelectServices = { [weak self] in
+        actions.onSelectServices = { [weak self] in
             self?.closePopover()
             self?.openSettings()
             self?.settingsController?.showServicesPage()
         }
-        popoverController.onOpenSettings = { [weak self] in
+        actions.onOpenSettings = { [weak self] in
             self?.closePopover()
             self?.openSettings()
         }
-        popoverController.onRefresh = { [weak self] in
+        actions.onRefresh = { [weak self] in
             self?.scheduler.refreshNow()
         }
-        popoverController.historyProvider = { [weak self] in
-            guard let self else { return [] }
-            return HistoryStore.shared.remainingValues(provider: self.activeProviderID ?? "codex")
-        }
-        popoverController.historyCaption = "近 7 天剩余"
-
-        popoverController.onCheckin = { [weak self] in
+        actions.onCheckin = { [weak self] in
             self?.checkin.runNow(manual: true)
         }
-        popoverController.onHistory = { [weak self] in
+        actions.onHistory = { [weak self] in
             self?.closePopover()
             self?.openHistory()
         }
-        popoverController.onToggleAppearance = { [weak self] in
+        actions.onToggleAppearance = { [weak self] in
             self?.toggleAppearance()
         }
-        popoverController.onReorder = { [weak self] order in
+        actions.onReorder = { [weak self] order in
             guard let self else { return }
             // 面板只提交可见行；隐藏/禁用服务必须保留在原序列附近，
             // 否则重新启用时会被追加到末尾，用户的自定义顺序就丢了。
-            let previous = self.service.config.stringArray("providerOrder")
-            var merged = order
-            for (index, id) in previous.enumerated() where !merged.contains(id) {
-                merged.insert(id, at: min(index, merged.count))
-            }
-            for id in ProviderRegistry.ids where !merged.contains(id) {
-                merged.append(id)
-            }
-            self.service.config.set("providerOrder", merged)
+            let config = self.service.config
+            let previous = ProviderRegistry.displayOrder(config.stringArray("providerOrder"))
+            var visible = order.makeIterator()
+            let merged = previous.map { order.contains($0) ? (visible.next() ?? $0) : $0 }
+            guard merged != previous else { return }
             do {
-                try self.service.config.save()
+                try config.withRollback {
+                    config.set("providerOrder", merged)
+                    try config.save()
+                }
+                self.updatePanel(self.panelSnapshot())
+                self.settingsController?.refreshServiceOrder()
+                self.historyController?.refreshForExternalSnapshot()
             } catch {
+                self.render()
                 log("save order failed: \(error)")
             }
         }
@@ -128,12 +137,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quotaPanel.hasShadow = true
         quotaPanel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         popoverController.view.wantsLayer = true
-        popoverController.view.layer?.cornerRadius = 12
+        popoverController.view.layer?.cornerRadius = 18
         popoverController.view.layer?.masksToBounds = true
 
         networkMonitor.onChange = { [weak self] online in
             guard let self else { return }
-            if online && self.service.isOffline {
+            if online && self.service.isOffline && !self.service.fullRefreshInFlight {
                 self.scheduler.refreshNow()
             }
         }
@@ -144,18 +153,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         checkin.onUpdate = { [weak self] in
             self?.refreshCheckinUI()
+            self?.updateCheckinTimer()
         }
         checkin.onRequestRefresh = { [weak self] in
             self?.scheduler.refreshNow()
         }
-        checkinTimer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
-            self?.checkin.runIfNeeded()
-        }
-        if let checkinTimer { RunLoop.main.add(checkinTimer, forMode: .common) }
+        updateCheckinTimer()
 
         scheduler = RefreshScheduler(service: service)
         render()
-        refreshCheckinUI()
         scheduler.start()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.checkin.runIfNeeded()
@@ -166,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            self?.updateCheckinTimer()
             self?.render()
             self?.service.publishWidgetSnapshot()
             self?.historyController?.refreshForExternalSnapshot()
@@ -243,15 +250,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshThemeSurfaces()
     }
 
-    /// 外观切换后立刻刷新一次，再在 AppKit 真正消化外观后补两次。
     private func openHistory() {
         if historyController == nil {
-            // 历史默认是整体额度监控；具体 Agent 在窗口内选择。
-            historyController = HistoryWindowController(providerID: "all")
+            let controller = HistoryWindowController(selectedDay: historyDay)
+            if let historyFrame { controller.window?.setFrame(historyFrame, display: false) }
+            controller.onClose = { [weak self, weak controller] in
+                guard let self, let controller else { return }
+                self.historyFrame = controller.window?.frame
+                self.historyDay = controller.selectedDay
+                self.historyController = nil
+            }
+            historyController = controller
+        } else {
+            historyController?.refreshForExternalSnapshot()
         }
-        historyController?.currentSnapshotProvider = { [weak self] in guard let self else { return nil }; return self.service.snapshot }
-        historyController?.refreshForExternalSnapshot()
+        historyTimestamp = service.snapshot?.updatedAt
+        let opening = historyController?.window?.isVisible == false
         historyController?.showWindow(nil)
+        if opening { QuotaMotion.enter(historyController?.window) }
         historyController?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -263,11 +279,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         historyController?.refreshAppearance()
         popoverController?.refreshAppearance()
         settingsController?.reloadForAppearance()
-        for delay in [0.05, 0.2] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.popoverController?.refreshAppearance()
-                self?.settingsController?.reloadForAppearance()
-            }
+        for window in [settingsController?.window, historyController?.window, quotaPanel] where window?.isVisible == true {
+            if let content = window?.contentView { QuotaMotion.reveal(content, initial: 0.76) }
         }
     }
 
@@ -377,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.toggleAppearance()
                 if let path = env["AQB_TOGGLE_SNAPSHOT"] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        self?.updatePanel(self?.panelSnapshot())
                         guard let view = self?.popoverController.view else { return }
                         self?.writeSnapshot(of: view, to: path)
                     }
@@ -417,6 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     provider: id,
                     value: item.value,
                     remaining: item.remaining,
+                    severity: item.severity,
                     scale: service.effectiveMenuBarIconScale
                 )
                 icon.draw(in: NSRect(x: 10 + index * 47, y: 14, width: 28, height: 18))
@@ -480,18 +495,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: 状态栏
 
-    private func updateOfflineRetry() {
-        if service.isOffline {
-            guard offlineTimer == nil else { return }
-            let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-                self?.scheduler.refreshNow()
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            offlineTimer = timer
-        } else {
-            offlineTimer?.invalidate()
-            offlineTimer = nil
+    private func updateCheckinTimer() {
+        guard checkin.isAutoEnabled else {
+            checkinTimer?.invalidate()
+            checkinTimer = nil
+            return
         }
+        let next = CheckinService.nextCheck(at: Date(), hour: checkin.scheduledHour, completed: checkin.hasCheckedInToday)
+        if let timer = checkinTimer, timer.isValid, timer.fireDate <= next,
+           timer.fireDate.timeIntervalSinceNow <= 15 * 60 { return }
+        checkinTimer?.invalidate()
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            self?.checkinTimer = nil
+            self?.checkin.runIfNeeded()
+            self?.updateCheckinTimer()
+        }
+        timer.tolerance = 30
+        RunLoop.main.add(timer, forMode: .common)
+        checkinTimer = timer
+    }
+
+    private func panelSnapshot() -> QuotaSnapshot? {
+        let hidden = Set(service.config.stringArray("hiddenProviders"))
+        guard let snapshot = service.snapshot else { return nil }
+        let disabled = snapshot.providers.filter { $0.status == "disabled" }.map(\.id)
+        return snapshot.excluding(hidden.union(disabled))
+    }
+
+    private func updatePanel(_ snapshot: QuotaSnapshot?) {
+        popoverController.update(snapshot: snapshot, error: service.errorMessage,
+                                 isRefreshing: service.isRefreshing, isOffline: service.isOffline)
     }
 
     private func render() {
@@ -503,9 +536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem.button else { return }
 
         let mode = service.config.string("menuBarMode", default: "auto")
-        let hidden = Set(service.config.stringArray("hiddenProviders"))
-        let disabled = Set(service.snapshot?.providers.filter { $0.status == "disabled" }.map(\.id) ?? [])
-        let visibleSnapshot = service.snapshot?.excluding(hidden.union(disabled))
+        let visibleSnapshot = panelSnapshot()
         if let snapshot = visibleSnapshot {
             updateActiveProvider(snapshot: snapshot, mode: mode)
         }
@@ -540,7 +571,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         provider: id,
                         value: item.value,
                         remaining: item.remaining,
-                        scale: scale
+                        severity: service.isOffline ? .neutral : item.severity,
+                        scale: scale,
+                        reusing: displayedIcon
                     )
                     button.setAccessibilityHelp(item.tooltip + (service.isOffline ? "\n网络未连接，显示上次数据" : ""))
                 } else {
@@ -565,24 +598,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : (service.errorMessage ?? "点击打开面板"))
         }
 
-        button.image = icon.foreground
+        if button.image !== icon.foreground { button.image = icon.foreground }
+        displayedIcon = icon
         menuProgress.progress = icon.progress
+        if let displayedProviderID, activeProviderID != nil, displayedProviderID != activeProviderID {
+            QuotaMotion.settle(button)
+        }
+        displayedProviderID = activeProviderID
 
-        popoverController.update(
-            snapshot: visibleSnapshot,
-            error: service.errorMessage,
-            isRefreshing: service.isRefreshing,
-            isOffline: service.isOffline
-        )
-        updateOfflineRetry()
+        if quotaPanel.isVisible { updatePanel(visibleSnapshot) }
+        scheduler.setOffline(service.isOffline)
 
-        settingsController?.updateProviderStatuses(service.snapshot)
-        NotificationCenter.default.post(name: .quotaUpdated, object: service.snapshot)
+        // A background sample should not lay out the hidden services table.
+        // The tab reads the latest snapshot when it becomes visible again.
+        if settingsController?.selectedPage == 2 {
+            settingsController?.updateProviderStatuses(service.snapshot)
+        }
+        if historyController?.window?.isVisible == true, !service.isRefreshing,
+           let stamp = service.snapshot?.updatedAt, historyTimestamp != stamp {
+            historyTimestamp = stamp
+            historyController?.refreshForExternalSnapshot()
+        }
         if let snapshot = visibleSnapshot {
             // 隐藏/停用的服务不在面板出现，也不应该继续发低额度横幅。
             NotificationService.shared.check(snapshot: snapshot, config: service.config)
         }
-        refreshCheckinUI()
+        if quotaPanel.isVisible || settingsController?.selectedPage == 3 { refreshCheckinUI() }
 
         let env = ProcessInfo.processInfo.environment
         if let path = env["AQB_ICON_PREVIEW"], !didIconPreview, let snapshot = visibleSnapshot {
@@ -606,6 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 didPopoverSnapshot = true
                 let delay = Double(env["AQB_SNAPSHOT_DELAY"] ?? "") ?? 0.8
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.updatePanel(self?.panelSnapshot())
                     guard let view = self?.popoverController.view else { return }
                     if let id = env["AQB_SNAPSHOT_EXPAND"], let controller = self?.popoverController {
                         controller.expandForSnapshot(id)
@@ -628,7 +670,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let icon = MenuBarIcon.make(
                 provider: id,
                 value: item.value,
-                remaining: item.remaining
+                remaining: item.remaining,
+                severity: item.severity
             )
             icon.draw(in: NSRect(x: 10 + index * 47, y: 14, width: 28, height: 18))
         }
@@ -838,6 +881,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleSystemWake(_ notification: Notification) {
+        updateCheckinTimer()
+        // One wake may deliver display, machine and session notifications together.
+        guard !service.fullRefreshInFlight else { return }
         log("system wake / session active; refreshing")
         scheduler.refreshNow()
     }
@@ -855,10 +901,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showQuotaPanel(at: point, on: clicked)
             } else { closePopover() }
         } else {
-            // Always reconcile when the panel opens. A cached reset countdown
-            // can otherwise look hours off from the Codex account page even
-            // though the background timer is nominally still running.
-            scheduler.refreshNow()
+            // An in-flight full collection already supplies fresh readings.
+            scheduler.refreshOnOpen()
             showPopover()
         }
     }
@@ -874,9 +918,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelScreen = screen
         panelAnchor = NSPoint(x: pointer.x, y: min(screen.frame.maxY - NSStatusBar.system.thickness, screen.visibleFrame.maxY) - 3)
         popoverController.availableHeight = min(900, panelAnchor.y - screen.visibleFrame.minY - 8)
+        if !quotaPanel.isVisible {
+            refreshCheckinUI()
+            updatePanel(panelSnapshot())
+        }
         positionPanel(popoverController.preferredContentSize)
         guard !quotaPanel.isVisible else { return }
+        quotaPanel.animationBehavior = QuotaMotion.reducesMotion ? .none : .utilityWindow
         quotaPanel.orderFrontRegardless()
+        QuotaMotion.enter(quotaPanel)
         popoverController.setPanelVisible(true)
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         outsideGlobal = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp, .rightMouseDown, .otherMouseDown]) { [weak self] event in
@@ -885,7 +935,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         outsideLocal = NSEvent.addLocalMonitorForEvents(matching: [events, .keyDown]) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
-                if event.keyCode == 53 { self.closePopover(); return nil }
+                if event.keyCode == 53 {
+                    if !self.popoverController.closeDetails() { self.closePopover() }
+                    return nil
+                }
             } else if event.window !== self.quotaPanel && event.window !== self.statusItem.button?.window { self.closePopover() }
             return event
         }
@@ -922,8 +975,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func closePopover() {
         pendingMenuDismissal?.cancel()
         pendingMenuDismissal = nil
-        popoverController.setPanelVisible(false)
+        if QuotaMotion.reducesMotion { quotaPanel.animationBehavior = .none }
         quotaPanel.orderOut(nil)
+        popoverController.setPanelVisible(false)
         if let outsideGlobal { NSEvent.removeMonitor(outsideGlobal); self.outsideGlobal = nil }
         if let outsideLocal { NSEvent.removeMonitor(outsideLocal); self.outsideLocal = nil }
     }
@@ -1050,7 +1104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func openSettings() {
         if settingsController == nil {
-            settingsController = SettingsWindowController(
+            let controller = SettingsWindowController(
                 service: service,
                 checkin: checkin,
                 onSaved: { [weak self] in
@@ -1066,36 +1120,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 onCheckin: { [weak self] in
                     self?.checkin.runNow(manual: true)
-                }
+                },
+                initialPage: settingsPage
             )
-            settingsController?.mergedMenuBarModeAvailable = true
+            controller.mergedMenuBarModeAvailable = true
+            if let settingsFrame { controller.window?.setFrame(settingsFrame, display: false) }
+            let restoreAccessory = NSApp.activationPolicy() == .accessory
+            controller.onClose = { [weak self, weak controller] in
+                guard let self, let controller else { return }
+                self.settingsPage = controller.selectedPage
+                self.settingsFrame = controller.window?.frame
+                self.settingsController = nil
+                if restoreAccessory { NSApp.setActivationPolicy(.accessory) }
+            }
+            settingsController = controller
         }
+        let opening = settingsController?.window?.isVisible == false
+        // Activate only for the opening action. Delayed retries steal focus
+        // back from other applications after the user has switched away.
+        if NSApp.activationPolicy() == .accessory { NSApp.setActivationPolicy(.regular) }
         settingsController?.showWindow(nil)
-        // LSUIElement 的 accessory app 在部分 macOS 版本上无法仅靠 activate
-        // 获得键盘焦点；临时进入 regular，等窗口成为 key 后再退回菜单栏模式。
-        let wasAccessory = NSApp.activationPolicy() == .accessory
-        if wasAccessory { NSApp.setActivationPolicy(.regular) }
+        NSApp.activate()
         settingsController?.window?.makeKeyAndOrderFront(nil)
-        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-        NSApp.activate(ignoringOtherApps: true)
-        settingsController?.window?.makeKey()
-        settingsController?.window?.orderFrontRegardless()
-        for delay in [0.15, 0.5] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let window = self?.settingsController?.window else { return }
-                NSApp.activate(ignoringOtherApps: true)
-                window.makeKeyAndOrderFront(nil)
-                window.makeKey()
-            }
-        }
-        if wasAccessory, let settingsWindow = settingsController?.window {
-            NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification,
-                object: settingsWindow,
-                queue: .main
-            ) { _ in
-                NSApp.setActivationPolicy(.accessory)
-            }
+        if opening {
+            // Ordering the window can replace initialFirstResponder with the
+            // first editable field. Set focus once, after presentation.
+            settingsController?.focusNavigation()
+            QuotaMotion.enter(settingsController?.window)
         }
     }
 
@@ -1107,7 +1158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let controller = SetupWindowController(provider: provider, service: service) { [weak self] in
-            self?.scheduler.refreshNow()
+            self?.settingsController?.reloadAccounts()
+            self?.service.refresh(only: provider)
         }
         controller.onClose = { [weak self] in
             self?.setupControllers[provider] = nil
@@ -1126,7 +1178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - 基础组件
 
 /// 闭包版按钮：target 是 weak，直接用闭包避免额外对象被释放。
-final class ClosureButton: NSButton {
+final class ClosureButton: ThemeButton {
     private let onTap: () -> Void
 
     init(title: String, onTap: @escaping () -> Void) {

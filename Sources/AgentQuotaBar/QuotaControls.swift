@@ -173,23 +173,97 @@ final class ScrubValueField: NSView, NSTextFieldDelegate {
     }
 }
 
+/// Keep AppKit tracking and keyboard input. A cell's knobRect can still
+/// refer to another layout, so draw only in this slider's current bounds.
+final class ThemeSlider: NSSlider {
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = min(9, bounds.height / 2, bounds.width / 2)
+        guard radius >= 3 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: bounds).addClip()
+        let range = maxValue - minValue
+        let value = range > 0 ? (doubleValue - minValue) / range : 0
+        let progress = CGFloat(value.isFinite ? min(1, max(0, value)) : 0)
+        let rtl = userInterfaceLayoutDirection == .rightToLeft
+        let x = bounds.minX + radius + (bounds.width - radius * 2) * (rtl ? 1 - progress : progress)
+        let track = NSRect(x: bounds.minX + 3, y: bounds.midY - 3, width: max(0, bounds.width - 6), height: 6)
+        let alpha: CGFloat = isEnabled ? 1 : 0.40
+        Theme.accent.withAlphaComponent(alpha * 0.20).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 3, yRadius: 3).fill()
+        Theme.accent.withAlphaComponent(alpha).setFill()
+        let filled = NSRect(x: rtl ? x : track.minX, y: track.minY, width: max(0, rtl ? track.maxX - x : x - track.minX), height: 6)
+        NSBezierPath(roundedRect: filled, xRadius: 3, yRadius: 3).fill()
+        let thumb = NSRect(x: x - radius, y: bounds.midY - radius, width: radius * 2, height: radius * 2)
+        NSBezierPath(ovalIn: thumb).fill()
+        Theme.surface.setFill()
+        let inset = min(radius, isHighlighted ? 5 : 3)
+        NSBezierPath(ovalIn: thumb.insetBy(dx: inset, dy: inset)).fill()
+    }
+}
+
+class ThemeButton: NSButton {
+    // Custom bezels fill our bounds, without the system button's shadow margins.
+    override var alignmentRectInsets: NSEdgeInsets { isBordered ? NSEdgeInsets() : super.alignmentRectInsets }
+
+    override func mouseDown(with event: NSEvent) {
+        if isEnabled { QuotaMotion.pulse(self) }
+        super.mouseDown(with: event)
+    }
+
+    var primaryAction = false
+    override func draw(_ dirtyRect: NSRect) {
+        guard isBordered else { super.draw(dirtyRect); return }
+        let strong = primaryAction != isHighlighted
+        let alpha: CGFloat = isEnabled ? 1 : 0.48
+        (strong ? Theme.accent : Theme.accentSoft).withAlphaComponent(alpha).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+        let contrast: NSColor = Theme.isDark(effectiveAppearance) ? Theme.background : .white
+        let ink = (strong ? contrast : Theme.accent).withAlphaComponent(alpha)
+        if imagePosition == .imageOnly, let image {
+            let size = image.size
+            image.tintedTemplate(color: ink).draw(in: NSRect(x: (bounds.width-size.width)/2, y: (bounds.height-size.height)/2, width: size.width, height: size.height),
+                from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        } else {
+            let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: ink, .font: font ?? NSFont.systemFont(ofSize: 12, weight: .medium)]
+            let size = (title as NSString).size(withAttributes: attrs)
+            (title as NSString).draw(at: NSPoint(x: ((bounds.width-size.width)/2).rounded(), y: ((bounds.height-size.height)/2).rounded()), withAttributes: attrs)
+        }
+    }
+}
+
 final class SettingsPopUpButton: NSPopUpButton {
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    override func mouseDown(with event: NSEvent) {
+        let old = indexOfSelectedItem
+        super.mouseDown(with: event)
+        if old != indexOfSelectedItem { QuotaMotion.settle(self) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let alpha: CGFloat = isEnabled ? 1 : 0.5
+        let ink = Theme.accent.withAlphaComponent(alpha)
+        Theme.accentSoft.withAlphaComponent(alpha).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 12), .foregroundColor: ink, .paragraphStyle: style]
+        let text = (titleOfSelectedItem ?? title) as NSString
+        let height = text.size(withAttributes: attrs).height
+        text.draw(in: NSRect(x: 10, y: ((bounds.height-height)/2).rounded(), width: max(1, bounds.width-34), height: ceil(height)), withAttributes: attrs)
+        let arrow = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)
+        arrow?.tintedTemplate(color: ink).draw(in: NSRect(x: bounds.maxX - 19, y: bounds.midY - 7, width: 12, height: 14))
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         refreshDesign()
     }
 
     func refreshDesign() {
-        isBordered = Theme.design != .claude
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard Theme.design == .claude else { return }
-        (isEnabled ? Theme.secondary : NSColor.disabledControlTextColor).setFill()
-        let y = isFlipped ? bounds.maxY - 1 : bounds.minY
-        NSBezierPath(rect: NSRect(x: 1, y: y, width: max(0, bounds.width - 2), height: 1)).fill()
+        isBordered = true
+        bezelStyle = .texturedRounded
     }
 }
 
@@ -335,11 +409,31 @@ final class StatusMarkView: NSView {
 
 // MARK: - Glide Select / custom text field
 
+enum FormStyle {
+    static let height: CGFloat = 30
+
+    static func apply(to field: NSTextField) {
+        field.controlSize = .large
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.drawsBackground = true
+        field.focusRingType = .default
+        field.font = .systemFont(ofSize: 13)
+    }
+
+    static func apply(to scroll: NSScrollView) {
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+    }
+}
+
 final class QuotaTextField: NSTextField {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0) }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: super.intrinsicContentSize.width, height: 30)
+        NSSize(width: super.intrinsicContentSize.width, height: FormStyle.height)
     }
 
     override init(frame frameRect: NSRect) {
@@ -353,43 +447,9 @@ final class QuotaTextField: NSTextField {
     }
 
     private func configureField() {
-        isBordered = true
-        bezelStyle = .roundedBezel
-        controlSize = .large
-        focusRingType = .none
-        font = .systemFont(ofSize: 14)
+        FormStyle.apply(to: self)
         isEditable = true
         isSelectable = true
-        isEnabled = true
-        wantsLayer = true
-        refreshDesign()
-    }
-
-    private let rule = CALayer()
-
-    func refreshDesign() {
-        let paper = Theme.design == .claude
-        if isBezeled == paper { isBezeled = !paper }
-        if paper && isBordered { isBordered = false }
-        drawsBackground = !paper
-        if rule.superlayer == nil { layer?.addSublayer(rule) }
-        rule.isHidden = !paper
-        layer?.cornerRadius = paper ? 0 : 7
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        updateFocus(currentEditor() != nil || window?.firstResponder === self)
-    }
-
-    private func updateFocus(_ focused: Bool) {
-        let paper = Theme.design == .claude
-        rule.backgroundColor = (focused ? Theme.accent : Theme.secondary).resolvedCGColor()
-        layer?.borderWidth = paper ? 0 : (focused ? 1.5 : 1)
-        layer?.borderColor = (focused ? Theme.accent : Theme.separator.withAlphaComponent(0.55)).resolvedCGColor()
-    }
-
-    override func layout() {
-        super.layout()
-        rule.frame = CGRect(x: 0, y: isFlipped ? bounds.height - 1 : 0, width: bounds.width, height: 1)
     }
 
     override var mouseDownCanMoveWindow: Bool { false }
@@ -400,20 +460,30 @@ final class QuotaTextField: NSTextField {
         super.mouseDown(with: event)
     }
 
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok { updateFocus(true) }
-        return ok
-    }
+}
 
-    override func resignFirstResponder() -> Bool {
-        let ok = super.resignFirstResponder()
-        if ok { updateFocus(false) }
-        return ok
-    }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshDesign()
+extension NSView {
+    /// Keep small custom drawings out of the window's graphics render pass.
+    /// Each layer owns only the current bitmap at the display's backing scale.
+    func renderBitmap(in preview: CALayer, draw: () -> Void) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        let width = Int(ceil(bounds.width * scale)), height = Int(ceil(bounds.height * scale))
+        guard let raster = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                     bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        raster.translateBy(x: 0, y: CGFloat(height))
+        raster.scaleBy(x: scale, y: -scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: raster, flipped: true)
+        effectiveAppearance.performAsCurrentDrawingAppearance { draw() }
+        NSGraphicsContext.restoreGraphicsState()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        preview.contentsScale = scale
+        preview.frame = bounds
+        preview.contents = raster.makeImage()
+        CATransaction.commit()
     }
 }

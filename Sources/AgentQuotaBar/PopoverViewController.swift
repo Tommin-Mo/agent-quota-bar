@@ -29,11 +29,11 @@ final class QuotaPopoverViewController: NSViewController {
     private let footer = NSStackView()
     private let pager = NSStackView()
     private let pageLabel = NSTextField(labelWithString: "")
-    private let previousPage = NSButton()
-    private let nextPage = NSButton()
+    private let previousPage = ThemeButton()
+    private let nextPage = ThemeButton()
     private var pageIndex = 0
     private var pageAnchor: String?
-    var availableHeight: CGFloat = 720 { didSet { if isViewLoaded { updatePreferredSize() } } }
+    var availableHeight: CGFloat = 720 { didSet { if isViewLoaded && !rowsStack.arrangedSubviews.isEmpty { updatePreferredSize() } } }
     private let rowsStack = NSStackView()
     private let footerLabel = NSTextField(labelWithString: "")
     private let headerActions = NSStackView()
@@ -41,12 +41,6 @@ final class QuotaPopoverViewController: NSViewController {
     private let themeButton = HeaderIconButton(symbol: "moon")
     private let refreshButton = HeaderIconButton(symbol: "arrow.clockwise")
     private let checkinButton = HeaderIconButton(symbol: "checkmark.circle")
-    private let insightStack = NSStackView()
-    private var insightHeight: NSLayoutConstraint!
-    private let costLabel = NSTextField(labelWithString: "")
-    private let historyRow = NSStackView()
-    private let historyCaptionLabel = NSTextField(labelWithString: "近 7 天")
-    private let sparkline = HistorySparklineView()
     private var checkinDone = false
     private var checkinDetailText = ""
     private var checkinRunning = false
@@ -62,22 +56,11 @@ final class QuotaPopoverViewController: NSViewController {
     private var panelVisible = false
     private let headerHint = HeaderHint()
     private var draggingRow: ProviderRowView?
+    private var dragStart: Int?
     private var lastRowOrderSignature = ""
+    private var renderedProviders: [ProviderStatus] = []
     private var lastRowRenderSignature = ""
 
-    // MARK: - 可选数据钩子（优先用注入值；缺省时读 CostStore/HistoryStore）
-    /// 成本汇总行，例如 "今日 $0.42 · 近 7 天 $2.10"；返回 nil/空串则隐藏。
-    var costTextProvider: (() -> String?)? {
-        didSet { refreshInsights() }
-    }
-    /// 近 7 天历史值（从旧到新）；nil 表示当天无数据。
-    var historyProvider: (() -> [Double?])? {
-        didSet { refreshInsights() }
-    }
-    /// 历史小图的标题，默认「近 7 天」。
-    var historyCaption: String = "近 7 天" {
-        didSet { refreshInsights() }
-    }
     /// 单个服务卡片的成本行（如 OpenCode）：由 AppDelegate/CostStore 读取
     /// `ProviderStatus` 的可选嵌套 `cost` 后返回文本；nil 表示该卡片不显示成本行。
     var providerCostTextProvider: ((ProviderStatus) -> String?)? {
@@ -131,10 +114,13 @@ final class QuotaPopoverViewController: NSViewController {
         subtitleLabel.textColor = Theme.secondary
         subtitleLabel.isHidden = true
         subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        subtitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
 
         let titles = NSStackView(views: [titleLabel, subtitleLabel])
         titles.orientation = .vertical
         titles.alignment = .leading
+        titles.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titles.spacing = 1
         titles.detachesHiddenViews = true
 
@@ -195,52 +181,6 @@ final class QuotaPopoverViewController: NSViewController {
         header.detachesHiddenViews = true
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        // 成本行 + 近 7 天小图：有数据才出现，空状态不占高度。
-        costLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        costLabel.textColor = Theme.secondary
-        costLabel.lineBreakMode = .byTruncatingTail
-        costLabel.isHidden = true
-        costLabel.setAccessibilityLabel("成本汇总")
-
-        historyCaptionLabel.font = .systemFont(ofSize: 10)
-        historyCaptionLabel.textColor = Theme.tertiary
-        historyCaptionLabel.setAccessibilityLabel("历史区间")
-        historyCaptionLabel.stringValue = historyCaption
-
-        sparkline.translatesAutoresizingMaskIntoConstraints = false
-        sparkline.setAccessibilityElement(true)
-        sparkline.setAccessibilityRole(.image)
-        sparkline.setAccessibilityLabel("近 7 天历史")
-        sparkline.widthAnchor.constraint(equalToConstant: 132).isActive = true
-        sparkline.heightAnchor.constraint(equalToConstant: 26).isActive = true
-
-        let historySpacer = NSView()
-        historySpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-
-        historyRow.orientation = .horizontal
-        historyRow.alignment = .centerY
-        historyRow.spacing = 8
-        historyRow.detachesHiddenViews = true
-        historyRow.addArrangedSubview(historyCaptionLabel)
-        historyRow.addArrangedSubview(historySpacer)
-        historyRow.addArrangedSubview(sparkline)
-        historyRow.translatesAutoresizingMaskIntoConstraints = false
-        historyRow.isHidden = true
-
-        insightStack.orientation = .vertical
-        insightStack.alignment = .leading
-        insightStack.spacing = 4
-        insightStack.detachesHiddenViews = true
-        insightStack.setContentHuggingPriority(.required, for: .vertical)
-        insightStack.setContentCompressionResistancePriority(.required, for: .vertical)
-        insightStack.translatesAutoresizingMaskIntoConstraints = false
-        insightStack.addArrangedSubview(costLabel)
-        insightStack.addArrangedSubview(historyRow)
-        insightHeight = insightStack.heightAnchor.constraint(equalToConstant: 0)
-        insightHeight.isActive = true
-        costLabel.widthAnchor.constraint(equalTo: insightStack.widthAnchor).isActive = true
-        historyRow.widthAnchor.constraint(equalTo: insightStack.widthAnchor).isActive = true
-
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
         rowsStack.spacing = 0
@@ -249,6 +189,8 @@ final class QuotaPopoverViewController: NSViewController {
         footerLabel.font = .systemFont(ofSize: 10)
         footerLabel.textColor = Theme.tertiary
         footerLabel.lineBreakMode = .byTruncatingTail
+        footerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        footerLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
 
         let footerSpacer = NSView()
         footerSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -280,7 +222,6 @@ final class QuotaPopoverViewController: NSViewController {
         masthead.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(masthead)
         masthead.addSubview(header)
-        root.addSubview(insightStack)
         root.addSubview(rowsStack)
         root.addSubview(footer)
 
@@ -295,9 +236,6 @@ final class QuotaPopoverViewController: NSViewController {
             inset,
             header.trailingAnchor.constraint(equalTo: masthead.trailingAnchor, constant: -8),
 
-            insightStack.topAnchor.constraint(equalTo: masthead.bottomAnchor, constant: 6),
-            insightStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            insightStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
 
             rowsStack.topAnchor.constraint(equalTo: masthead.bottomAnchor, constant: 2),
             rowsStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
@@ -337,78 +275,21 @@ final class QuotaPopoverViewController: NSViewController {
             )
         }
         headerInset?.constant = 2
-        rowsStack.spacing = Theme.design == .glass ? 9 : 0
+        updateListSurface()
         Theme.refreshViews(view)
         titleLabel.font = Theme.headingFont(size: Theme.design == .claude ? 25 : 19, weight: .bold)
-        root.surfaceColor = Theme.design == .glass ? .clear : (Theme.design == .claude ? Theme.background : Theme.surface)
+        root.surfaceColor = Theme.design == .original ? Theme.surface : Theme.background
         titleLabel.textColor = Theme.text
         subtitleLabel.textColor = Theme.secondary
         footerLabel.textColor = Theme.tertiary.resolvedForAppearance()
-        costLabel.textColor = Theme.secondary.resolvedForAppearance()
-        historyCaptionLabel.textColor = Theme.tertiary.resolvedForAppearance()
-        sparkline.needsDisplay = true
         let dark = Theme.currentAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         themeButton.symbolName = dark ? "sun.max" : "moon"
         view.needsDisplay = true
     }
 
-    // MARK: - 成本 / 历史
-
-    /// 后端成本/历史数据更新后调用；会同步内容与 popover 高度。
-    func refreshInsights() {
-        updateInsightContent()
-        updatePreferredSize()
-    }
-
-    private func updateInsightContent() {
-        guard isViewLoaded else { return }
-        let cost = costTextProvider?()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasCost = !(cost?.isEmpty ?? true)
-        costLabel.stringValue = hasCost ? cost! : ""
-        costLabel.isHidden = !hasCost
-        costLabel.setAccessibilityValue(hasCost ? cost! : "无数据")
-
-        let resolved = resolvedHistory()
-        let actual = resolved.values.compactMap { $0 }
-        // 只有 1～2 天采样不是“趋势”，反而像一条无解释的装饰条；
-        // 满 7 天才显示，并改成一个明确的区间标签。
-        let hasHistory = actual.count >= 7
-        // 不再为缺失日期画灰点；只画真实采样，避免“近 7 天”里出现 5 个空点。
-        sparkline.domainMax = resolved.caption.contains("成本") ? nil : 100
-        sparkline.values = actual
-        historyCaptionLabel.stringValue = resolved.caption
-        historyRow.isHidden = true
-        // Cost/trend is optional; keeping an empty insight stack in the flow
-        // leaves a dead band between the header and the first service row.
-        insightHeight.constant = 0
-        insightStack.isHidden = true
-    }
-
-    /// 优先用外部注入的历史；未注入时先用 HistoryStore 的额度历史，再退回
-    /// CostStore 的 OpenCode 7 天成本（都有本地缓存，缺失则隐藏）。
-    private func resolvedHistory() -> (values: [Double?], caption: String) {
-        if let historyProvider {
-            return (historyProvider(), historyCaption)
-        }
-        if let snapshot = lastSnapshot {
-            let target = snapshot.worstProviderID() ?? snapshot.providers.first?.id
-            if let target {
-                let values = HistoryStore.shared.remainingValues(provider: target)
-                if values.contains(where: { $0 != nil }) {
-                    let name = ProviderStyles.style(for: target).shortName
-                    return (values, "\(name) · 近 7 天剩余")
-                }
-            }
-        }
-        let days = CostStore.shared.daily()
-        let hasData = days.contains { $0.cost > 0 || $0.tokens.total > 0 || $0.sessions > 0 }
-        guard hasData else { return ([], historyCaption) }
-        return (days.map { Optional($0.cost) }, "OpenCode · 近 7 天成本")
-    }
-
     /// 单个服务卡片的成本行：优先外部注入，否则 OpenCode 直接读 CostStore
     /// （嵌套 `ProviderStatus.cost` 优先，缺失时回退本地库）。
-    private func resolvedCostText(for provider: ProviderStatus) -> String? {
+    func resolvedCostText(for provider: ProviderStatus) -> String? {
         if let providerCostTextProvider {
             return providerCostTextProvider(provider)
         }
@@ -443,7 +324,6 @@ final class QuotaPopoverViewController: NSViewController {
         lastError = error
         lastRefreshing = isRefreshing
         lastOffline = isOffline
-        updateInsightContent()
         subtitleLabel.textColor = Theme.secondary
         refreshButton.isEnabled = !isRefreshing
         refreshButton.hintText = isRefreshing ? "正在刷新…" : "立即刷新"
@@ -477,86 +357,6 @@ final class QuotaPopoverViewController: NSViewController {
 
 
         let ordered = orderedProviders(snapshot)
-        let renderSignature = ordered.map { provider in
-            let checkin = CheckinService.result(for: provider.id, in: service.config)
-            return [provider.id, provider.status, snapshot.signature(for: provider),
-                    checkin, String(UsageTracker.shared.todaySpent(for: provider.id) ?? -1),
-                    resolvedCostText(for: provider) ?? ""].joined(separator: ":")
-        }.joined(separator: ";") + "|" + (expandedID ?? "") + "|" + Theme.design.rawValue
-        if !rowsStack.arrangedSubviews.isEmpty, renderSignature == lastRowRenderSignature {
-            // The minute poll usually only changes sampledAt. Do not rebuild
-            // row layers, hover targets, or the expanded detail for that.
-            updatePreferredSize()
-            return
-        }
-        clearRows()
-        lastRowRenderSignature = renderSignature
-        if ordered.isEmpty {
-            let empty = wrappingLabel(
-                "当前没有可显示的服务。",
-                size: 11,
-                color: Theme.secondary,
-                width: 310
-            )
-            rowsStack.addArrangedSubview(empty)
-            rowsStack.addArrangedSubview(NSButton(title: "选择显示的服务…", target: self, action: #selector(selectServices)))
-            empty.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-        }
-        let rowSignature = ordered.map(\.id).joined(separator: "|")
-        let structureChanged = !lastRowOrderSignature.isEmpty && lastRowOrderSignature != rowSignature
-        lastRowOrderSignature = rowSignature
-        for (index, provider) in ordered.enumerated() {
-            let row = ProviderRowView(
-                provider: provider,
-                expanded: expandedID == provider.id && provider.hasExpandableDetails,
-                onToggle: { [weak self] in
-                    guard let self else { return }
-                    self.pageIndex = 0
-                    self.pageAnchor = provider.id
-                    self.expandedID = self.expandedID == provider.id ? nil : provider.id
-                    for case let row as ProviderRowView in self.rowsStack.arrangedSubviews {
-                        row.setExpanded(row.providerID == self.expandedID, animated: true)
-                    }
-                    self.updatePreferredSize()
-                    let button = self.rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.first { $0.providerID == provider.id }?.toggleButton
-                    if let button { button.window?.makeFirstResponder(button) }
-                },
-                todaySpent: UsageTracker.shared.todaySpent(for: provider.id),
-                checkinDone: CheckinService.result(for: provider.id, in: service.config) == "已签到",
-                checkinStreak: service.config.int("checkin.workbuddyStreak", default: 0),
-                costText: resolvedCostText(for: provider),
-                onConfigure: { [weak self] in
-                    self?.onConfigure?(provider.id)
-                },
-                onCheckin: { [weak self] in
-                    self?.onCheckin?()
-                },
-                onStatus: { [weak self] in
-                    self?.openServiceStatus(provider.id)
-                },
-                animateValue: previousSnapshot?.provider(withID: provider.id).map {
-                    snapshot.signature(for: $0) != snapshot.signature(for: provider)
-                } ?? false
-            )
-            row.showsSeparator = Theme.design != .glass && index < ordered.count - 1
-            row.translatesAutoresizingMaskIntoConstraints = false
-            rowsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
-            let pan = NSPanGestureRecognizer(target: self, action: #selector(handleRowPan(_:)))
-            pan.delegate = row
-            row.addGestureRecognizer(pan)
-        }
-
-        if structureChanged {
-            QuotaMotion.reveal(rowsStack, duration: QuotaMotion.standard, offset: 3)
-        }
-        let headers = rowsStack.arrangedSubviews.compactMap { ($0 as? ProviderRowView)?.summaryHeader }
-        if let height = headers.map({ ceil($0.fittingSize.height) }).max() {
-            for header in headers {
-                header.heightAnchor.constraint(equalToConstant: height).isActive = true
-            }
-        }
-
         if isOffline {
             subtitleLabel.stringValue = "离线 · 显示上次数据"
         } else if isRefreshing {
@@ -586,6 +386,98 @@ final class QuotaPopoverViewController: NSViewController {
             footerLabel.textColor = Theme.tertiary
         }
 
+        footerLabel.toolTip = footerLabel.stringValue
+        let visibleData = ordered.map { provider in
+            var row = provider
+            if row.cached != true { row.sampledAt = nil }
+            return row
+        }
+        let style = [String(QuotaStyle.warningPercent), String(QuotaStyle.dangerPercent),
+                     QuotaStyle.hex(QuotaStyle.healthyColor), QuotaStyle.hex(QuotaStyle.warningColor),
+                     QuotaStyle.hex(QuotaStyle.dangerColor), String(describing: QuotaStyle.creditThresholds.sorted { $0.key < $1.key })]
+        let renderSignature = ordered.map { provider in
+            let checkin = CheckinService.result(for: provider.id, in: service.config)
+            let pace = QuotaPace.evaluate(metric: provider.primaryMetric, sampledAt: provider.sampledAt)
+            return [provider.id, pace?.status.title ?? "",
+                    checkin, String(UsageTracker.shared.todaySpent(for: provider.id, identity: provider.identity) ?? -1),
+                    resolvedCostText(for: provider) ?? ""].joined(separator: ":")
+        }.joined(separator: ";") + "|" + Theme.design.rawValue + "|" + style.joined(separator: ",")
+        if !rowsStack.arrangedSubviews.isEmpty, visibleData == renderedProviders, renderSignature == lastRowRenderSignature {
+            // The minute poll usually only changes sampledAt. Do not rebuild
+            // row layers, hover targets, or the expanded detail for that.
+            updatePreferredSize()
+            return
+        }
+        clearRows()
+        renderedProviders = visibleData
+        lastRowRenderSignature = renderSignature
+        if ordered.isEmpty {
+            let empty = wrappingLabel(
+                "当前没有可显示的服务。",
+                size: 11,
+                color: Theme.secondary,
+                width: 310
+            )
+            rowsStack.addArrangedSubview(empty)
+            rowsStack.addArrangedSubview(ThemeButton(title: "选择显示的服务…", target: self, action: #selector(selectServices)))
+            empty.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+        }
+        let rowSignature = ordered.map(\.id).joined(separator: "|")
+        let structureChanged = !lastRowOrderSignature.isEmpty && lastRowOrderSignature != rowSignature
+        lastRowOrderSignature = rowSignature
+        for provider in ordered {
+            let row = ProviderRowView(
+                provider: provider,
+                expanded: expandedID == provider.id && provider.hasExpandableDetails,
+                onToggle: { [weak self] in
+                    guard let self else { return }
+                    let previous = self.rowPositions()
+                    self.pageIndex = 0
+                    self.pageAnchor = provider.id
+                    self.expandedID = self.expandedID == provider.id ? nil : provider.id
+                    for case let row as ProviderRowView in self.rowsStack.arrangedSubviews {
+                        row.setExpanded(row.providerID == self.expandedID, animated: true)
+                    }
+                    self.updatePreferredSize()
+                    self.animateRows(from: previous)
+                    let button = self.rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.first { $0.providerID == provider.id }?.toggleButton
+                    if let button { button.window?.makeFirstResponder(button) }
+                },
+                todaySpent: UsageTracker.shared.todaySpent(for: provider.id, identity: provider.identity),
+                checkinDone: CheckinService.result(for: provider.id, in: service.config) == "已签到",
+                checkinStreak: service.config.int("checkin.workbuddyStreak", default: 0),
+                costText: resolvedCostText(for: provider),
+                onConfigure: { [weak self] in
+                    self?.onConfigure?(provider.id)
+                },
+                onCheckin: { [weak self] in
+                    self?.onCheckin?()
+                },
+                onStatus: { [weak self] in
+                    self?.openServiceStatus(provider.id)
+                },
+                animateValue: previousSnapshot?.provider(withID: provider.id).map {
+                    snapshot.signature(for: $0) != snapshot.signature(for: provider)
+                } ?? false
+            )
+            row.translatesAutoresizingMaskIntoConstraints = false
+            rowsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+            let pan = NSPanGestureRecognizer(target: self, action: #selector(handleRowPan(_:)))
+            pan.delegate = row
+            row.addGestureRecognizer(pan)
+        }
+
+        if structureChanged {
+            QuotaMotion.reveal(rowsStack, duration: QuotaMotion.standard, offset: 3)
+        }
+        let headers = rowsStack.arrangedSubviews.compactMap { ($0 as? ProviderRowView)?.summaryHeader }
+        if let height = headers.map({ ceil($0.fittingSize.height) }).max() {
+            for header in headers {
+                header.heightAnchor.constraint(equalToConstant: height).isActive = true
+            }
+        }
+
         updatePreferredSize()
     }
 
@@ -602,7 +494,7 @@ final class QuotaPopoverViewController: NSViewController {
         return urls[providerID].flatMap(URL.init(string:))
     }
 
-    private func openServiceStatus(_ providerID: String) {
+    func openServiceStatus(_ providerID: String) {
         if let url = Self.serviceStatusURL(providerID) {
             NSWorkspace.shared.open(url)
         }
@@ -613,13 +505,12 @@ final class QuotaPopoverViewController: NSViewController {
         rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.first { $0.providerID == id }?.toggleButton.performClick(nil)
     }
 
-    private func orderedProviders(_ snapshot: QuotaSnapshot) -> [ProviderStatus] {
+    func orderedProviders(_ snapshot: QuotaSnapshot) -> [ProviderStatus] {
         let stored = service.config.stringArray("providerOrder")
-        let defaultOrder = ["codex", "deepseek", "opencode", "trae", "workbuddy"]
-        let order = stored.isEmpty ? defaultOrder : stored
+        let order = ProviderRegistry.displayOrder(stored)
         var result: [ProviderStatus] = []
         for id in order {
-            if let provider = snapshot.providers.first(where: { $0.id == id }), provider.status != "disabled" {
+            if !result.contains(where: { $0.id == id }), let provider = snapshot.providers.first(where: { $0.id == id }), provider.status != "disabled" {
                 result.append(provider)
             }
         }
@@ -640,21 +531,52 @@ final class QuotaPopoverViewController: NSViewController {
         banner.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
     }
 
+    private func rowPositions() -> [ObjectIdentifier: CGFloat] {
+        guard panelVisible, !QuotaMotion.reducesMotion else { return [:] }
+        view.layoutSubtreeIfNeeded()
+        return Dictionary(uniqueKeysWithValues: rowsStack.arrangedSubviews.filter { !$0.isHidden }.map {
+            (ObjectIdentifier($0), rowsStack.isFlipped ? $0.frame.minY : rowsStack.bounds.height - $0.frame.maxY)
+        })
+    }
+
+    private func animateRows(from positions: [ObjectIdentifier: CGFloat]) {
+        guard !positions.isEmpty else { return }
+        let current = rowPositions()
+        for row in rowsStack.arrangedSubviews where row !== draggingRow {
+            let id = ObjectIdentifier(row)
+            guard let old = positions[id], let new = current[id] else { continue }
+            let delta = min(24, max(-24, old - new))
+            QuotaMotion.shift(row, by: rowsStack.isFlipped ? delta : -delta)
+        }
+    }
+
     @objc private func changePage(_ sender: NSButton) {
         let old = pageIndex
         pageAnchor = nil
         pageIndex += sender === nextPage ? 1 : -1
         updatePreferredSize()
         if pageIndex != old {
-            QuotaMotion.settle(rowsStack)
+            QuotaMotion.page(rowsStack, forward: pageIndex > old)
         }
     }
 
     private func clearRows() {
+        cancelDrag()
         rowsStack.arrangedSubviews.forEach {
             rowsStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
+    }
+
+    private func updateListSurface() {
+        let visible = rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.filter { !$0.isHidden }
+        let grouped = Theme.design == .glass && !visible.isEmpty
+        if grouped { rowsStack.wantsLayer = true }
+        rowsStack.layer?.cornerRadius = grouped ? 15 : 0
+        rowsStack.layer?.cornerCurve = .continuous
+        rowsStack.layer?.masksToBounds = grouped
+        rowsStack.layer?.backgroundColor = grouped ? Theme.surface.resolvedCGColor() : nil
+        for row in visible { row.showsSeparator = row !== visible.last }
     }
 
     private func updatePreferredSize() {
@@ -666,7 +588,7 @@ final class QuotaPopoverViewController: NSViewController {
         view.layoutSubtreeIfNeeded()
         let heights = rows.map { ceil($0.fittingSize.height) }
         let total = heights.reduce(0, +) + CGFloat(max(0, rows.count - 1)) * rowsStack.spacing
-        let fixed = ceil(masthead.fittingSize.height + insightStack.fittingSize.height) + 40
+        let fixed = ceil(masthead.fittingSize.height) + (Theme.design == .glass ? 34 : 40)
         let fullHeight = fixed + ceil(footerLabel.fittingSize.height) + total
         pager.isHidden = fullHeight <= availableHeight || rows.isEmpty
         if !pager.isHidden {
@@ -707,6 +629,7 @@ final class QuotaPopoverViewController: NSViewController {
             pageIndex = 0
             pageAnchor = nil
         }
+        updateListSurface()
         let size = NSSize(width: 380, height: pager.isHidden ? min(availableHeight, max(150, fullHeight)) : availableHeight)
         preferredContentSize = size
         view.invalidateIntrinsicContentSize()
@@ -744,14 +667,16 @@ final class QuotaPopoverViewController: NSViewController {
         guard let row = recognizer.view as? ProviderRowView else { return }
         switch recognizer.state {
         case .began:
+            dragStart = rowsStack.arrangedSubviews.firstIndex(of: row)
             draggingRow = row
             row.setDragging(true)
         case .changed:
             reorderIfNeeded(row: row, location: recognizer.location(in: rowsStack))
         case .cancelled, .failed:
-            row.setDragging(false)
-            draggingRow = nil
+            cancelDrag()
         case .ended:
+            guard draggingRow === row else { return }
+            dragStart = nil
             row.setDragging(false)
             draggingRow = nil
             let order = rowsStack.arrangedSubviews.compactMap { ($0 as? ProviderRowView)?.providerID }
@@ -762,25 +687,45 @@ final class QuotaPopoverViewController: NSViewController {
         }
     }
 
+    private func cancelDrag() {
+        guard let row = draggingRow else { return }
+        defer { draggingRow = nil; dragStart = nil }
+        row.setDragging(false)
+        guard let dragStart, rowsStack.arrangedSubviews.contains(row) else { return }
+        rowsStack.removeArrangedSubview(row)
+        rowsStack.insertArrangedSubview(row, at: min(dragStart, rowsStack.arrangedSubviews.count))
+        updateListSurface()
+    }
+
     private func reorderIfNeeded(row: ProviderRowView, location: NSPoint) {
         let height = rowsStack.bounds.height
         let y = rowsStack.isFlipped ? location.y : height - location.y
-        let others = rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.filter { $0 !== row }
-        let target = others.filter { other in
+        guard draggingRow === row, let first = rowsStack.arrangedSubviews.firstIndex(where: { !$0.isHidden }) else { return }
+        let others = rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.filter { $0 !== row && !$0.isHidden }
+        let target = first + others.filter { other in
             let mid = rowsStack.isFlipped ? other.frame.midY : height - other.frame.midY
             return mid < y
         }.count
         guard let current = rowsStack.arrangedSubviews.firstIndex(of: row), target != current else { return }
+        let previous = rowPositions()
         rowsStack.removeArrangedSubview(row)
         rowsStack.insertArrangedSubview(row, at: min(target, rowsStack.arrangedSubviews.count))
+        updateListSurface()
         // Drag reorder is a direct manipulation: follow the pointer immediately,
         // do not put a layout animation between the hand and the row.
         rowsStack.layoutSubtreeIfNeeded()
+        animateRows(from: previous)
     }
 
     func setPanelVisible(_ visible: Bool) {
         panelVisible = visible
-        if !visible { headerHint.reset() }
+        if !visible {
+            headerHint.reset()
+            clearRows()
+            renderedProviders.removeAll()
+            lastRowRenderSignature = ""
+            lastSnapshot = nil
+        }
         updateRefreshMark()
     }
 
@@ -906,9 +851,12 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         didSet { separator.isHidden = !showsSeparator }
     }
 
+    private let inspecting: Bool
+
     init(
         provider: ProviderStatus,
         expanded: Bool = false,
+        inspecting: Bool = false,
         onToggle: @escaping () -> Void = {},
         todaySpent: Double?,
         checkinDone: Bool,
@@ -919,6 +867,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         onStatus: (() -> Void)? = nil,
         animateValue: Bool = false
     ) {
+        self.inspecting = inspecting
         self.onToggle = onToggle
         self.providerID = provider.id
         self.provider = provider
@@ -945,14 +894,15 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        let glassPadding: CGFloat = 7
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: Theme.design == .glass ? 10 : 4),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.design == .glass ? 14 : 0),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: Theme.design == .glass ? -10 : 0),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: Theme.design == .glass ? glassPadding : 4),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.design == .glass ? 8 : 0),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: Theme.design == .glass ? -8 : 0),
         ])
 
         let ledger = Theme.design == .claude
-        let badge = ProviderMarkView(provider: provider.id, size: ledger ? 34 : (Theme.design == .glass ? 30 : 24))
+        let badge = ProviderMarkView(provider: provider.id, size: ledger ? 34 : 24)
 
         let nameSize = Theme.providerNameSize
         let name = label(style.shortName, size: nameSize, weight: .semibold)
@@ -976,22 +926,11 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         nameRow.orientation = .horizontal
         nameRow.spacing = 5
         nameRow.alignment = .centerY
-        if let plan = provider.displayPlan {
-            nameRow.addArrangedSubview(label(plan, size: 10, color: Theme.tertiary))
-        }
-        if let pace {
-            let color: NSColor
-            switch pace.status {
-            case .behind, .onPace: color = Theme.secondary
-            case .ahead: color = Theme.warning
-            case .fast: color = Theme.danger
-            }
-            let paceLabel = label(pace.status.title, size: 10, weight: .medium, color: color)
-            paceLabel.setAccessibilityLabel("消耗节奏：\(pace.status.title)")
-            paceLabel.toolTip = "已用 \(Int(pace.usedPercent.rounded()))% · 周期已过 \(Int(pace.elapsedPercent.rounded()))%"
-            nameRow.addArrangedSubview(paceLabel)
-        }
-        if provider.id == "trae" || provider.id == "workbuddy" {
+        name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        name.toolTip = [style.shortName, provider.displayPlan].compactMap { $0 }.joined(separator: " · ")
+        let incident = provider.serviceStatus.map { $0 != "ok" } ?? false
+        if provider.isUsable && !incident && !isExhausted(provider) && (provider.id == "trae" || provider.id == "workbuddy") {
             if checkinDone {
                 let badge = CheckinBadgeView()
                 badge.toolTip = "今日已签到"
@@ -999,7 +938,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
                 nameRow.addArrangedSubview(badge)
             } else if CheckinService.result(for: provider.id, in: ConfigStore()) == "签到失败" {
                 let failed = label("签到失败", size: 10, weight: .medium, color: Theme.danger)
-                failed.toolTip = "签到请求已执行，但服务端没有返回成功；可在设置 → 运行与签到查看原因"
+                failed.toolTip = "签到请求已执行，但服务端没有返回成功；可在设置 → 自动化查看原因"
                 failed.setAccessibilityLabel("签到失败")
                 nameRow.addArrangedSubview(failed)
             } else if CheckinService.result(for: provider.id, in: ConfigStore()) == "无签到" {
@@ -1010,7 +949,8 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             }
         }
         if let serviceStatus = provider.serviceStatus, serviceStatus != "ok" {
-            let title = serviceStatus == "outage" ? "官方故障" : "官方降级"
+            statusDot.isHidden = true
+            let title = serviceStatus == "outage" ? "故障" : "降级"
             if QuotaPopoverViewController.serviceStatusURL(provider.id) != nil {
                 let statusButton = NSButton(
                     title: title + " ↗",
@@ -1030,21 +970,39 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
                 nameRow.addArrangedSubview(status)
             }
         }
-        if provider.status == "warn" && isExhausted(provider) {
+        if provider.isUsable && isExhausted(provider) && provider.cached != true && !incident {
             nameRow.addArrangedSubview(label("已用尽", size: 10, weight: .medium, color: Theme.danger))
         }
-        if provider.status == "error" {
+        if provider.status == "error" && !incident {
             nameRow.addArrangedSubview(label("出错", size: 10, weight: .medium, color: Theme.danger))
         }
-        if provider.status == "unconfigured" {
+        if provider.status == "unconfigured" && !incident {
             nameRow.addArrangedSubview(label("待配置", size: 10, weight: .medium, color: Theme.warning))
         }
 
-        let subText = provider.quotaSubtitle
-        // Panel and menu bar share the smallest quota window. "额度优先"
-        // remains the separate worst-metric mode.
-        let ink = headline?.remainingPercent.map { $0 > QuotaStyle.warningPercent ? Theme.text : QuotaSeverity.from(remaining: $0).color } ?? valueColor(provider)
-        let valueSize = Theme.valueSize
+        var subText = provider.quotaSubtitle
+        if !provider.isUsable {
+            subText = ""
+        } else if provider.cached == true {
+            subText = provider.cacheDescription?.replacingOccurrences(of: "缓存 · ", with: "上次读取 ") ?? "上次读取"
+        } else {
+            if subText == provider.connection.title { subText = "" }
+            if let plan = provider.displayPlan {
+                subText = subText.replacingOccurrences(of: "订阅 · ", with: "")
+                subText = subText.isEmpty ? plan : plan + " · " + subText
+            }
+            if checkinDone && isExhausted(provider) && ["trae", "workbuddy"].contains(provider.id) {
+                subText = "今日已签到"
+            } else if incident && isExhausted(provider) {
+                subText = "额度已用尽"
+            } else if let risk = provider.riskMetric, risk.kind == "percent", risk != headline, provider.riskTier <= 2 {
+                subText = provider.riskDescription
+            } else if let pace, !isExhausted(provider), pace.status == .fast || pace.status == .ahead {
+                subText = subText.isEmpty ? pace.status.title : pace.status.title + " · " + subText
+            }
+        }
+        let ink = provider.cached == true ? Theme.text : headline?.remainingPercent.map { $0 > QuotaStyle.warningPercent ? Theme.text : QuotaSeverity.from(remaining: $0).color } ?? valueColor(provider)
+        let valueSize = (headline.map(provider.valueText) ?? "").count > 9 ? min(18, Theme.valueSize) : Theme.valueSize
         let value = label(headline.map(provider.valueText) ?? provider.displayPrimaryValue, size: valueSize, weight: .semibold, color: ink, monospaced: false)
         value.alignment = .right
         value.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1063,6 +1021,8 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         if let window = headline, window.kind == "percent" {
             let period = label(window.label + "剩余", size: Theme.metadataSize, weight: .semibold, color: Theme.design == .claude ? Theme.text : Theme.secondary)
             period.font = Theme.metadataFont(size: Theme.metadataSize)
+            period.lineBreakMode = .byTruncatingTail
+            period.toolTip = period.stringValue
             period.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             period.themeFont = { Theme.metadataFont(size: Theme.metadataSize) }
             valueRow.insertArrangedSubview(period, at: 0)
@@ -1076,18 +1036,18 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         body.spacing = 2
         body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameRow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        var subtitleField: NSTextField?
         if !subText.isEmpty {
             let subtitle = label(subText, size: Theme.subtitleSize, weight: .medium, color: Theme.secondary)
+            subtitle.lineBreakMode = .byTruncatingTail
+            subtitle.maximumNumberOfLines = 1
             subtitle.toolTip = subText
             subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             body.addArrangedSubview(subtitle)
-            subtitleField = subtitle
         }
 
         var captions: [String] = []
         if headline?.kind != "percent", let unit = provider.unitSuffix { captions.append(unit) }
-        if let headline, headline.kind == "percent", (headline.usedPercent ?? 0) > 0, let reset = headline.detail, !reset.isEmpty {
+        if let headline, headline.kind == "percent", inspecting || (headline.usedPercent ?? 0) > 0, let reset = headline.detail, !reset.isEmpty {
             // "已用尽" is already on the left and 0% is already red; keep the
             // right caption to the one thing it adds: when the window resets.
             captions.append(reset.replacingOccurrences(of: "已达上限 · ", with: ""))
@@ -1107,7 +1067,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         toggleButton.action = #selector(toggleDetails)
         toggleButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
         toggleButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let canExpand = provider.hasExpandableDetails
+        let canExpand = inspecting || provider.hasExpandableDetails
         toggleButton.contentTintColor = Theme.accent
         let header = summaryHeader
         let metricColumn = NSStackView(views: [valueRow])
@@ -1121,6 +1081,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             field.themeFont = { Theme.metadataFont(size: Theme.metadataSize) }
             field.alignment = .right
             field.refreshTracking()
+            field.toolTip = field.stringValue
             field.lineBreakMode = .byTruncatingTail
             field.maximumNumberOfLines = 1
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1136,32 +1097,21 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             badge.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             badge.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             body.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 6),
-            body.trailingAnchor.constraint(lessThanOrEqualTo: metricColumn.leadingAnchor, constant: -12)
+            body.trailingAnchor.constraint(lessThanOrEqualTo: metricColumn.leadingAnchor, constant: -8)
         ])
         NSLayoutConstraint.activate([
             metricColumn.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -rightInset),
-            metricColumn.topAnchor.constraint(greaterThanOrEqualTo: header.topAnchor, constant: 3),
-            metricColumn.leadingAnchor.constraint(greaterThanOrEqualTo: body.trailingAnchor, constant: 8),
+            // The service name and the value can each have their own second line.
+            // Center each complete column on the logo, independent of expansion.
+            body.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            metricColumn.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             metricColumn.widthAnchor.constraint(equalToConstant: 136),
             valueRow.widthAnchor.constraint(equalTo: metricColumn.widthAnchor),
             header.heightAnchor.constraint(greaterThanOrEqualTo: metricColumn.heightAnchor, constant: 8),
             header.heightAnchor.constraint(greaterThanOrEqualTo: body.heightAnchor, constant: 8),
             header.heightAnchor.constraint(greaterThanOrEqualTo: badge.heightAnchor, constant: 8)
         ])
-        if subText.isEmpty {
-            // Rows without a subtitle have one line of identity text. Center
-            // that line and the value/unit block as a unit in the card.
-            body.centerYAnchor.constraint(equalTo: header.centerYAnchor).isActive = true
-            metricColumn.centerYAnchor.constraint(equalTo: header.centerYAnchor).isActive = true
-        } else {
-            body.topAnchor.constraint(equalTo: header.topAnchor, constant: 3).isActive = true
-        }
-        if let captionField {
-            captionField.widthAnchor.constraint(equalTo: metricColumn.widthAnchor).isActive = true
-        }
-        if let subtitleField, let captionField {
-            captionField.firstBaselineAnchor.constraint(equalTo: subtitleField.firstBaselineAnchor).isActive = true
-        }
+        captionField?.widthAnchor.constraint(equalTo: metricColumn.widthAnchor).isActive = true
         if canExpand {
             header.addSubview(toggleButton)
             toggleButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1184,10 +1134,15 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         }
 
 
-        if canExpand, let credit = provider.creditMetric {
+        if canExpand, let credit = provider.creditMetric, !inspecting || headline?.kind != "credit" {
             let title = credit.currency?.isEmpty == false ? "账户余额" : "积分余额"
             let value = provider.valueText(credit) + (credit.currency?.isEmpty == false ? "" : " 积分")
             detail.addArrangedSubview(detailMetricRow(title: title, value: value))
+        }
+        if inspecting {
+            for metric in provider.metrics where metric.kind == "percent" && metric.remainingPercent == nil {
+                detail.addArrangedSubview(detailMetricRow(title: metric.label, value: "未知"))
+            }
         }
         var percentMetrics = provider.metrics.filter { $0.kind == "percent" && $0.remainingPercent != nil }
         if let headline, let index = percentMetrics.firstIndex(where: { $0.id == headline.id }), index != 0 {
@@ -1197,7 +1152,13 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             guard let remaining = metric.remainingPercent else { continue }
             let title = label(metric.label, size: 12, weight: .semibold)
             let reset = label(metric.detail ?? "", size: 11, color: Theme.secondary)
+            title.lineBreakMode = .byTruncatingTail
+            title.toolTip = metric.label
+            title.widthAnchor.constraint(lessThanOrEqualToConstant: 106).isActive = true
             reset.lineBreakMode = .byTruncatingTail
+            reset.toolTip = metric.detail
+            reset.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            reset.widthAnchor.constraint(lessThanOrEqualToConstant: 128).isActive = true
             let figure = label("剩 " + quotaPercentText(remaining) + "%", size: 13, weight: .semibold, monospaced: true)
             title.widthAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
             let meta = NSStackView(views: [title, reset, NSView(), figure])
@@ -1245,49 +1206,42 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
 
             let message = provider.status == "error"
                 ? errorHint(for: provider)
-                : (provider.error ?? provider.detail ?? "需要补充凭证")
+                : (provider.error ?? provider.detail ?? "请先完成接入")
             let messageLabel = wrappingLabel(
                 message,
-                size: 10,
+                size: 12,
                 color: provider.status == "error" ? Theme.warning : Theme.secondary,
                 width: 310
             )
+            messageLabel.toolTip = message
             actionRow.addArrangedSubview(messageLabel)
             let actionSpacer = NSView()
             actionSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
             actionRow.addArrangedSubview(actionSpacer)
-            if ProviderRegistry.provider(withID: provider.id)?.supportsMultipleAccounts == true {
-                actionRow.addArrangedSubview(ClosureButton(title: "配置", onTap: onConfigure))
-            } else if provider.id == "doubao", provider.error?.contains("屏幕录制") == true {
+            if provider.id == "doubao", provider.error?.contains("屏幕录制") == true {
                 actionRow.addArrangedSubview(ClosureButton(title: "读取权限…", onTap: DoubaoQuota.openPermissions))
                 actionRow.addArrangedSubview(ClosureButton(title: "重启 App", onTap: DoubaoQuota.relaunch))
+            } else if ProviderRegistry.builtins.contains(where: { $0.id == provider.id }) {
+                let action = ProviderRegistry.provider(withID: provider.id)?.supportsMultipleAccounts == true ? "账户管理" : "配置"
+                actionRow.addArrangedSubview(ClosureButton(title: action, onTap: onConfigure))
             }
             stack.addArrangedSubview(actionRow)
             actionRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             messageLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor, constant: -54).isActive = true
         }
 
-        stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: Theme.design == .glass ? -12 : -8).isActive = true
+        stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: Theme.design == .glass ? -glassPadding : -8).isActive = true
 
-        layer?.cornerRadius = Theme.design == .glass ? 18 : 0
-        if Theme.design == .glass {
-            layer?.shadowColor = NSColor.black.cgColor
-            layer?.shadowOpacity = Theme.isDark() ? 0.28 : 0.08
-            layer?.shadowRadius = 12
-            layer?.shadowOffset = CGSize(width: 0, height: 4)
-            layer?.borderColor = Theme.separator.resolvedCGColor()
-            layer?.borderWidth = 0.6
-        }
         applyBackground()
         separator.wantsLayer = true
         separator.layer?.backgroundColor = Theme.separator.resolvedCGColor()
         separator.translatesAutoresizingMaskIntoConstraints = false
         addSubview(separator)
         NSLayoutConstraint.activate([
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.design == .glass ? 38 : 0),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: Theme.design == .glass ? -10 : 0),
             separator.bottomAnchor.constraint(equalTo: bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
+            separator.heightAnchor.constraint(equalToConstant: Theme.design == .glass ? 0.5 : 1),
         ])
     }
 
@@ -1324,11 +1278,15 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
     /// Expanded metrics share one grid: label at the same left edge as the
     /// service name, number right-aligned to the same edge as the header value.
     private func detailMetricRow(title: String, value: String, leftInset: CGFloat = 9) -> NSView {
-        let row = NSStackView(views: [
-            label(title, size: 12, weight: .semibold),
-            NSView(),
-            label(value, size: 12, weight: .semibold, color: Theme.secondary, monospaced: true)
-        ])
+        let key = label(title, size: 12, weight: .semibold)
+        let reading = label(value, size: 12, weight: .medium, color: Theme.secondary, monospaced: true)
+        for field in [key, reading] {
+            field.toolTip = field.stringValue
+            field.lineBreakMode = .byTruncatingTail
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            field.widthAnchor.constraint(lessThanOrEqualToConstant: field === key ? 105 : 175).isActive = true
+        }
+        let row = NSStackView(views: [key, NSView(), reading])
         row.orientation = .horizontal
         row.alignment = .firstBaseline
         row.spacing = 6
@@ -1347,10 +1305,15 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
     }
 
     func setExpanded(_ expanded: Bool, animated: Bool) {
-        guard expanded != isExpanded, provider.hasExpandableDetails else { return }
+        guard expanded != isExpanded, inspecting || provider.hasExpandableDetails else { return }
         isExpanded = expanded
+        if Theme.design == .glass { applyBackground() }
         toggleButton.image = NSImage(systemSymbolName: expanded ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
         toggleButton.setAccessibilityLabel((expanded ? "收起 " : "展开 ") + ProviderStyles.style(for: providerID).shortName)
+        if animated {
+            QuotaMotion.reveal(toggleButton, duration: QuotaMotion.feedback, offset: expanded ? -4 : 4, initial: 0.4)
+            if !expanded { QuotaMotion.settle(summaryHeader) }
+        }
         collapsedWarning?.isHidden = expanded
         toggleButton.setAccessibilityExpanded(expanded)
         if expanded {
@@ -1362,7 +1325,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             // Collapse is an exit: remove immediately so the next layout is
             // deterministic; the chevron and the disappearing detail are
             // enough feedback, and this avoids a stale row blocking a re-tap.
-            detail.layer?.removeAllAnimations()
+            detail.layer?.removeAnimation(forKey: "aqb.reveal")
             detail.removeFromSuperview()
             detail.alphaValue = 1
         }
@@ -1424,9 +1387,9 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         } else if hovered {
             color = Theme.hover
         } else {
-            color = Theme.design == .glass ? Theme.surface.withAlphaComponent(0.86) : .clear
+            color = Theme.design == .glass && isExpanded ? Theme.accent.withAlphaComponent(0.055) : .clear
         }
-        layer?.backgroundColor = color.resolvedCGColor()
+        QuotaMotion.background(self, to: color)
     }
 
     /// 去掉 “赠金 ¥0.00 ·” 这类没有参考价值的零值片段，避免底部一行被零占据。
@@ -1452,9 +1415,11 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
     }
 
     private func errorHint(for provider: ProviderStatus) -> String {
-        if ProviderRegistry.provider(withID: provider.id)?.supportsMultipleAccounts == false,
-           let reason = provider.error { return reason }
-        return ProviderErrorText.hint(for: errorSummary(for: provider))
+        if provider.id == "doubao", let reason = provider.error {
+            return reason.contains("屏幕录制") ? "请授权屏幕录制后重启" : reason
+        }
+        let summary = errorSummary(for: provider)
+        return summary + " · " + ProviderErrorText.hint(for: summary)
     }
 
     private func valueCaption(_ provider: ProviderStatus, todaySpent: Double?) -> String? {
@@ -1463,7 +1428,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         if case .currency = provider.unit {
             return String(format: "今日 -%@%.2f", provider.currencySymbol, spent)
         }
-        return "今日 -\(Int(spent.rounded()))"
+        return "今日 -" + spent.formatted(.number.precision(.fractionLength(0...2)))
     }
 
     private func valueColor(_ provider: ProviderStatus) -> NSColor {
@@ -1582,76 +1547,11 @@ final class HeaderIconButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         onHover?(self)
-        layer?.backgroundColor = Theme.hover.resolvedCGColor()
+        QuotaMotion.background(self, to: Theme.hover)
     }
 
     override func mouseExited(with event: NSEvent) {
         onHover?(nil)
-        layer?.backgroundColor = NSColor.clear.cgColor
-    }
-}
-
-// MARK: - 近 7 天历史小图
-
-/// 7 天消耗柱状小图。只负责绘制，数据由 `historyProvider` 注入；
-/// 缺失值画成小点，避免误显示为 0。
-final class HistorySparklineView: NSView {
-    /// nil 表示按数据最大值归一化（成本曲线）；设置后按固定 0...domainMax（剩余百分比）。
-    var domainMax: Double? {
-        didSet { needsDisplay = true }
-    }
-    var values: [Double?] = [] {
-        didSet {
-            needsDisplay = true
-            updateAccessibilityValue()
-        }
-    }
-
-    override var intrinsicContentSize: NSSize { NSSize(width: 132, height: 26) }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let track = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        Theme.separator.withAlphaComponent(0.10).setFill()
-        track.fill()
-
-        let count = max(values.count, 1)
-        guard !values.isEmpty else { return }
-        let maxValue = domainMax ?? (values.compactMap({ $0 }).max() ?? 0)
-        let gap: CGFloat = 2
-        let cellWidth = max(1, (bounds.width - 2 - gap * CGFloat(count - 1)) / CGFloat(count))
-        let baseline: CGFloat = 3
-        let available = max(2, bounds.height - baseline * 2)
-
-        for (index, value) in values.enumerated() {
-            let x = 1 + CGFloat(index) * (cellWidth + gap)
-            guard let value else {
-                // 缺失值：居中一个小点，和“数值为 0”区分开。
-                Theme.tertiary.withAlphaComponent(0.35).setFill()
-                NSBezierPath(ovalIn: NSRect(x: x + cellWidth / 2 - 1, y: bounds.midY - 1, width: 2, height: 2)).fill()
-                continue
-            }
-            let fraction = maxValue > 0 ? CGFloat(max(0, min(1, value / maxValue))) : 0
-            let barHeight = max(value == 0 ? 1.5 : 2, available * fraction)
-            let bar = NSRect(x: x, y: baseline, width: cellWidth, height: barHeight)
-            // 最后一天（今天）更醒目。
-            let alpha: CGFloat = index == values.count - 1 ? 0.95 : 0.55
-            (value == 0 ? QuotaStyle.dangerColor : Theme.accent).withAlphaComponent(alpha).setFill()
-            NSBezierPath(
-                roundedRect: bar,
-                xRadius: min(2, cellWidth / 2),
-                yRadius: min(2, cellWidth / 2)
-            ).fill()
-        }
-    }
-
-    private func updateAccessibilityValue() {
-        guard !values.isEmpty else {
-            setAccessibilityValue("无数据")
-            return
-        }
-        let text = values.map { value in
-            value.map { String(format: "%.2f", $0) } ?? "无数据"
-        }.joined(separator: "，")
-        setAccessibilityValue(text)
+        QuotaMotion.background(self, to: .clear)
     }
 }

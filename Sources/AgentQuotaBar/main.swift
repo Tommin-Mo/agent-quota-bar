@@ -1,5 +1,9 @@
 import AppKit
 
+// libmalloc reads this at launch. Do not change allocator policy for Node,
+// SQLite, browser helpers or other processes subsequently launched by the app.
+unsetenv("MallocSpaceEfficient")
+
 if CommandLine.arguments.dropFirst().elementsEqual(["--read-doubao-quota"]) {
     let reader = NSApplication.shared
     reader.setActivationPolicy(.prohibited)

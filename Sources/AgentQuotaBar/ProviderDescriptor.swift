@@ -23,7 +23,7 @@ enum ProviderRegistry {
         ProviderDescriptor(
             id: "claude", shortName: "Claude",
             nativeAppBundleIDs: ["com.anthropic.claudefordesktop"],
-            supportsSubscription: true, supportsCost: true, supportsMultipleAccounts: false),
+            supportsSubscription: true, supportsCost: true, supportsMultipleAccounts: true),
         ProviderDescriptor(
             id: "opencode", shortName: "OpenCode",
             nativeAppBundleIDs: ["ai.opencode.desktop"],
@@ -68,6 +68,13 @@ enum ProviderRegistry {
     static func provider(forBundleID bundleID: String?) -> ProviderDescriptor? {
         guard let bundleID else { return nil }
         return all.first { $0.nativeAppBundleIDs.contains(bundleID) }
+    }
+
+    static func displayOrder(_ saved: [String]) -> [String] {
+        let known = ids
+        let defaults = ConfigStore.defaultConfig["providerOrder"] as? [String] ?? []
+        var remaining = Set(known)
+        return (saved + defaults + known).filter { remaining.remove($0) != nil }
     }
 
     static var ids: [String] { all.map(\.id) }

@@ -38,6 +38,8 @@ enum UsageSampler {
 
         let payload: [String: Any] = [
             "Label": label,
+            // Refresh launchd's registration when ad-hoc signed executables change.
+            "EnvironmentVariables": ["AQB_BUILD": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""],
             "ProgramArguments": [executable.path, "--usage-sample"],
             "StartInterval": 300,
             "RunAtLoad": true,

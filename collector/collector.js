@@ -15,6 +15,14 @@
  */
 'use strict';
 
+// libmalloc has read the policy at launch. Only opt the short-lived
+// Electron helper back in, leaving unrelated subprocesses unchanged.
+const compactSampler = process.env.AQB_SAMPLER_ALLOCATOR === '1';
+if (compactSampler) {
+  delete process.env.MallocSpaceEfficient;
+  delete process.env.AQB_SAMPLER_ALLOCATOR;
+}
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -617,7 +625,7 @@ function creditMetric(label, value, currency, detail) {
     kind: 'credit',
     value: round(value, 2),
     currency: currency || '',
-    headlineValue: currency ? fmtMoney(value, currency) : String(Math.round(value)),
+    headlineValue: currency ? fmtMoney(value, currency) : String(round(value, 2)),
     detail: detail || '',
   };
 }
@@ -766,7 +774,7 @@ function collectCodex(cfg = {}) {
   }
 
   const j = res.json;
-  const plan = pick(j, 'plan_type') || '';
+  const plan = typeof j.plan_type === 'string' ? j.plan_type : '';
   const email = pick(j, 'email') || '';
   const rateLimit = j.rate_limit || {};
   const metrics = codexWindows(rateLimit, j.additional_rate_limits, j.code_review_rate_limit);
@@ -780,7 +788,8 @@ function collectCodex(cfg = {}) {
         credits.unlimited ? 'unlimited credits' : '额度用完后扣减')
     );
   }
-  const resetInfo = queryCodexResetCredits(token, accountId);
+  let resetInfo;
+  try { resetInfo = queryCodexResetCredits(token, accountId); } catch { /* Optional metadata. */ }
   const resetCredits = resetInfo && resetInfo.count > 0
     ? resetInfo.count
     : num(j.rate_limit_reset_credits && j.rate_limit_reset_credits.available_count);
@@ -813,8 +822,8 @@ function collectCodex(cfg = {}) {
     const last = selected?.last_active_subscription;
     if (entitlement) {
       subscription = {
-        subscriptionUntil: entitlement.expires_at || null,
-        subscriptionRenewsAt: entitlement.renews_at || null,
+        subscriptionUntil: typeof entitlement.expires_at === 'string' ? entitlement.expires_at : null,
+        subscriptionRenewsAt: typeof entitlement.renews_at === 'string' ? entitlement.renews_at : null,
         subscriptionWillRenew: typeof last?.will_renew === 'boolean' ? last.will_renew : null,
       };
     }
@@ -918,7 +927,7 @@ function collectClaude(cfg = {}) {
     }
   }
   if (!metrics.length) return failed('claude', 'Claude', 'Claude 用量接口没有返回可识别的窗口');
-  const plan = credential.plan || body.plan_type || body.subscription_type || null;
+  const plan = [credential.plan, body.plan_type, body.subscription_type].find(x => typeof x === 'string' && x) || null;
   return provider('claude', 'Claude', 'ok', metrics, {
     plan,
     detail: 'Claude 订阅额度',
@@ -937,10 +946,13 @@ function deepseekResult(payload) {
   if (!infos.length) return null;
 
   const info = infos[0];
+  if (!info || (info.currency != null && (typeof info.currency !== 'string' || !/^[A-Za-z]{3}$/.test(info.currency)))) {
+    return failed('deepseek', 'DeepSeek', '余额接口返回的币种无效');
+  }
   const total = numStrict(info.total_balance);
   const granted = numStrict(info.granted_balance);
   const topped = numStrict(info.topped_up_balance);
-  const currency = info.currency || 'CNY';
+  const currency = (info.currency || 'CNY').toUpperCase();
   const metrics = [];
   if (total !== undefined) {
     const parts = [];
@@ -1073,9 +1085,9 @@ function collectTrae(cfg) {
   if (remainingCredits != null && totalCredits > 0) {
     metrics.push(creditMetric(
       '积分',
-      Math.round(remainingCredits),
+      round(remainingCredits, 2),
       '',
-      `已用 ${round(consumedCredits, 0)} / ${round(totalCredits, 0)}`
+      `已用 ${round(consumedCredits, 2)} / ${round(totalCredits, 2)}`
     ));
   }
 
@@ -1084,7 +1096,7 @@ function collectTrae(cfg) {
     if (remainingCredits != null && totalCredits > 0) {
       return provider('trae', 'Trae', 'ok', metrics, {
         account: auth.userId,
-        headline: String(Math.round(remainingCredits)),
+        headline: String(round(remainingCredits, 2)),
         detail: '积分余额',
         consumed: consumedCredits,
       });
@@ -1223,6 +1235,7 @@ function probeWorkBuddyKey() {
   const electron = WB_ELECTRON_CANDIDATES.find((candidate) => fs.existsSync(candidate));
   if (!electron) return null;
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+  if (compactSampler) env.MallocSpaceEfficient = '1';
   let result;
   try {
     result = spawnSync(electron, [helper], {
@@ -1653,7 +1666,8 @@ function openCodeTokenSummary(row) {
  * 1) session_message 里的 assistant 消息（每轮真实成本，按消息时间归属）；
  * 2) 没有消息记录（旧库/迁移后）时回退 session_v2 累计值，按 session 创建时间近似。
  */
-function openCodeAggregate(databasePath, cutoffMs, scale) {
+function openCodeAggregate(databasePath, cutoffMs, scale, nowMs) {
+  const until = Math.floor(nowMs / scale);
   const cutoff = Math.trunc(cutoffMs / scale);
   try {
     const rows = runSqliteJson(
@@ -1664,11 +1678,11 @@ function openCodeAggregate(databasePath, cutoffMs, scale) {
         COALESCE(SUM(CAST(json_extract(data, '$.tokens.input') AS INTEGER)), 0) AS input_tokens,
         COALESCE(SUM(CAST(json_extract(data, '$.tokens.output') AS INTEGER)), 0) AS output_tokens,
         COALESCE(SUM(CAST(json_extract(data, '$.tokens.reasoning') AS INTEGER)), 0) AS reasoning_tokens,
-        COALESCE(SUM(CAST(json_extract(data, '$.tokens.cache.read') AS INTEGER)), 0) AS cache_read_tokens,
-        COALESCE(SUM(CAST(json_extract(data, '$.tokens.cache.write') AS INTEGER)), 0) AS cache_write_tokens,
+        COALESCE(SUM(CAST(COALESCE(json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cacheRead')) AS INTEGER)), 0) AS cache_read_tokens,
+        COALESCE(SUM(CAST(COALESCE(json_extract(data, '$.tokens.cache.write'), json_extract(data, '$.tokens.cacheWrite')) AS INTEGER)), 0) AS cache_write_tokens,
         COUNT(*) AS message_count
       FROM session_message
-      WHERE type = 'assistant' AND time_created >= ${cutoff} AND json_valid(data);
+      WHERE type = 'assistant' AND time_created BETWEEN ${cutoff} AND ${until} AND json_valid(data);
       `
     );
     const message = rows[0] || {};
@@ -1694,7 +1708,7 @@ function openCodeAggregate(databasePath, cutoffMs, scale) {
         COALESCE(SUM(tokens_cache_write), 0) AS cache_write_tokens,
         COUNT(*) AS row_count
       FROM session_v2
-      WHERE time_created >= ${cutoff};
+      WHERE time_created BETWEEN ${cutoff} AND ${until};
       `
     );
     const session = rows[0] || {};
@@ -1715,10 +1729,12 @@ function openCodeCostSummary(options = {}) {
   try {
     const scale = openCodeTimestampScale(databasePath);
     const now = Date.now();
-    const startOfToday = new Date();
+    const startOfToday = new Date(now);
     startOfToday.setHours(0, 0, 0, 0);
-    const today = openCodeAggregate(databasePath, startOfToday.getTime(), scale);
-    const week = openCodeAggregate(databasePath, now - 7 * 24 * 3600 * 1000, scale);
+    const today = openCodeAggregate(databasePath, startOfToday.getTime(), scale, now);
+    const weekStart = new Date(startOfToday);
+    weekStart.setDate(weekStart.getDate() - 6);
+    const week = openCodeAggregate(databasePath, weekStart.getTime(), scale, now);
     // 两个窗口都没有任何记录时视为“无数据”，整个 cost 字段省略。
     if (!(today && today.hasData) && !(week && week.hasData)) return null;
     return {
@@ -1832,7 +1848,7 @@ function collectOpenCode(cfg) {
   const apiKey = String(cfg.apiKey || process.env.OPENCODE_GO_API_KEY || '').trim();
 
   // 账号切换可能留下上一账号的 mode；凭据形态优先，避免切到 Go 后仍走 Zen。
-  if (mode === 'go' && !apiKey && process.argv.includes('--verify-stdin')) {
+  if (mode === 'go' && !apiKey) {
     return unconfigured('opencode', 'OpenCode', 'Go 模式需要 API Key');
   }
   if (apiKey && mode !== 'zen') {
@@ -1840,7 +1856,7 @@ function collectOpenCode(cfg) {
       headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
     });
     if (res.status === 401 || res.status === 403) {
-      if (!process.argv.includes('--verify-stdin') && chromeCookieImportEnabled(cfg)) {
+      if (mode !== 'go' && !process.argv.includes('--verify-stdin') && chromeCookieImportEnabled(cfg)) {
         const retry = collectOpenCode({ ...cfg, apiKey: '', mode: 'zen' });
         if (retry.status === 'ok' || retry.status === 'warn') return retry;
       }
@@ -2201,7 +2217,11 @@ function doubaoPost(url, cookie, body) {
 }
 
 function doubaoNumber(value) {
-  const n = Number(String(value == null ? '' : value).replace(/,/g, ''));
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) return undefined;
+  const n = Number(text.replace(/,/g, ''));
   return Number.isFinite(n) ? n : undefined;
 }
 
@@ -2308,6 +2328,18 @@ function quotaPresentation(item, config) {
     score: risk && ['ok', 'warn'].includes(item.status) ? score(risk) : null };
 }
 
+// Run the short-lived Electron helper before retaining other provider results.
+// Index by the original order so the UI and CLI see exactly the same sequence.
+function collectInOrder(adapters, collect) {
+  const first = adapters.findIndex(([id]) => id === 'workbuddy');
+  const results = new Array(adapters.length);
+  if (first >= 0) results[first] = collect(...adapters[first]);
+  adapters.forEach(([id, fn], index) => {
+    if (index !== first) results[index] = collect(id, fn);
+  });
+  return results;
+}
+
 function main() {
   const onlyArg = process.argv.find((a) => a.startsWith('--only='));
   const only = onlyArg ? onlyArg.slice('--only='.length).split(',').map((s) => s.trim()) : null;
@@ -2324,26 +2356,24 @@ function main() {
     candidate = JSON.parse(fs.readFileSync(0, 'utf8'));
   }
   const sampledAt = new Date().toISOString();
-  const results = [];
-
   const local = feeds(CONFIG_PATH, new Set(Object.keys(COLLECTORS)));
   const adapters = [...Object.entries(COLLECTORS), ...local.map(feed => [feed.id, () => readFeed(feed)])];
-  for (const [id, fn] of adapters) {
-    if (id === 'doubao' && process.argv.includes('--skip-doubao')) continue;
-    if (only && !only.includes(id)) continue;
+  const selected = adapters.filter(([id]) =>
+    !(id === 'doubao' && process.argv.includes('--skip-doubao')) && (!only || only.includes(id)));
+  const results = collectInOrder(selected, (id, fn) => {
     const cfg = candidate ?? CONFIG.providers[id] ?? {};
     if (cfg.enabled === false || (id === 'doubao' && CONFIG.hiddenProviders?.includes(id))) {
-      results.push(provider(id, NAMES[id] || id, 'disabled', [], { detail: '已停用', localAccountID: [cfg.activeAccount, cfg.quotaRevision].filter(Boolean).join(':') || null, selectionRevision: cfg.selectionRevision || null }));
-      continue;
+      return provider(id, NAMES[id] || id, 'disabled', [], { detail: '已停用', localAccountID: [cfg.activeAccount, cfg.quotaRevision].filter(Boolean).join(':') || null, selectionRevision: cfg.selectionRevision || null });
     }
     let result;
     try {
-      result = fn(cfg);
+      const value = fn(cfg);
+      result = { ...attachProviderHealth(value, id), presentation: quotaPresentation(value, CONFIG) };
     } catch (e) {
       result = failed(id, NAMES[id] || id, Object.hasOwn(COLLECTORS, id) ? e.message || String(e) : '额度文件不可用');
     }
-    results.push({ ...attachProviderHealth(result, id), presentation: quotaPresentation(result, CONFIG), sampledAt: result.sampledAt || sampledAt, selectionRevision: cfg.selectionRevision || null, localAccountID: [cfg.activeAccount, cfg.quotaRevision].filter(Boolean).join(':') || null, name: result.name || NAMES[id] });
-  }
+    return { ...result, sampledAt: result.sampledAt || sampledAt, selectionRevision: cfg.selectionRevision || null, localAccountID: [cfg.activeAccount, cfg.quotaRevision].filter(Boolean).join(':') || null, name: result.name || NAMES[id] };
+  });
 
   const output = {
     schema: 1,
@@ -2360,6 +2390,9 @@ if (require.main === module) main();
 
 // 导出内部实现，供离线测试直接调用；正常运行 collector 时行为不变。
 module.exports = {
+  collectInOrder,
+  creditMetric,
+  doubaoNumber,
   http,
   buildCurlConfig,
   canRetryAfterCurlFailure,

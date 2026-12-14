@@ -30,6 +30,7 @@ final class QuotaService {
     private var pendingOnly: String??
     private(set) var errorMessage: String?
     private(set) var isRefreshing = false
+    private(set) var fullRefreshInFlight = false
     private(set) var isOffline = false
 
     let config = ConfigStore()
@@ -79,20 +80,46 @@ final class QuotaService {
         refresh(only: nil)
     }
 
+    // Only the screen reader needs an independent collector and a longer timeout.
+    // The API route can share the ordinary request and snapshot.
+    static func needsDoubaoReader(_ config: ConfigStore) -> Bool {
+        guard config.bool("providers.doubao.enabled", default: true),
+              !config.stringArray("hiddenProviders").contains("doubao") else { return false }
+        let value = config.string("providers.doubao.cookie")
+            .replacingOccurrences(of: #"(?i)^\s*cookie\s*:"#, with: "", options: .regularExpression)
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// `only` 可以是逗号分隔的 provider 列表（如 "deepseek" 或 "deepseek,trae"）。
     /// 定向刷新只合并对应 provider，不覆盖其他数据。
     func refresh(only: String?) {
-        guard !isRefreshing else { pendingOnly = .some(only); onChange?(); publishWidgetSnapshot(); return }
+        guard !isRefreshing else {
+            if let queued = pendingOnly {
+                // nil inside .some represents a full refresh and takes priority.
+                if let old = Self.providerIDs(from: queued), let next = Self.providerIDs(from: only) {
+                    pendingOnly = .some(Set(old + next).sorted().joined(separator: ","))
+                } else {
+                    pendingOnly = .some(nil)
+                }
+            } else {
+                pendingOnly = .some(only)
+            }
+            onChange?()
+            publishWidgetSnapshot()
+            return
+        }
         let configPath = config.url.path
         let requested = Self.providerIDs(from: only)
         // First-time system OCR model preparation can take much longer than a network poll.
         let separateReader = ProcessInfo.processInfo.environment["AGENT_QUOTA_COLLECTOR"] == nil
+            && Self.needsDoubaoReader(config)
         if separateReader && (requested?.contains("doubao") ?? true) {
             refreshDoubao(configPath: configPath)
             if requested?.allSatisfy({ $0 == "doubao" }) == true { return }
         }
         let onlyIDs = separateReader ? requested?.filter { $0 != "doubao" } : requested
         isRefreshing = true
+        fullRefreshInFlight = requested == nil
         onChange?()
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -100,6 +127,7 @@ final class QuotaService {
             let result = Result { try Self.runCollector(configPath: configPath, only: onlyIDs, skipDoubao: separateReader) }
             DispatchQueue.main.async {
                 self.isRefreshing = false
+                self.fullRefreshInFlight = false
                 switch result {
                 case .success(let incoming):
                     self.apply(incoming, only: onlyIDs, preserveDoubao: separateReader)
@@ -290,6 +318,13 @@ final class QuotaService {
         process.arguments = arguments
 
         var environment = makeEnvironment(configPath: configPath)
+        // Scope the allocation policy to the bundled sampler. Custom scripts,
+        // account verification and check-in keep their original environments.
+        if candidate == nil, environment["AGENT_QUOTA_COLLECTOR"] == nil,
+           environment["MallocSpaceEfficient"] == nil {
+            environment["MallocSpaceEfficient"] = "1"
+            environment["AQB_SAMPLER_ALLOCATOR"] = "1"
+        }
         // 把 node 所在目录放到 PATH 最前，collector 里若有子进程也能找到同一套 Node。
         let nodeDirectory = URL(fileURLWithPath: node).deletingLastPathComponent().path
         environment["PATH"] = nodeDirectory + ":" + (environment["PATH"] ?? "")
@@ -312,8 +347,8 @@ final class QuotaService {
                 try? input.fileHandleForWriting.close()
             }
         }
-        let watchdog = DispatchWorkItem {
-            if process.isRunning { process.terminate() }
+        let watchdog = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { process.terminate() }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + (only == ["doubao"] ? 160 : 100), execute: watchdog)
 
@@ -354,8 +389,8 @@ final class QuotaService {
             throw QuotaError.failed("无法启动签到：\(error.localizedDescription)")
         }
 
-        let watchdog = DispatchWorkItem {
-            if process.isRunning { process.terminate() }
+        let watchdog = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { process.terminate() }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60, execute: watchdog)
 

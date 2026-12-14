@@ -2,7 +2,7 @@ Brand SVGs from https://github.com/glincker/thesvg/tree/241be3c0a36db376968029f2
 codex: codex/default.svg (arc commands converted to cubic curves for macOS CoreSVG)
 doubao: doubao/mono.svg
 opencode: opencode/mono.svg
-deepseek: deepseek/mono-lobe.svg
+deepseek: deepseek/mono-lobe.svg (arc flags separated for macOS CoreSVG)
 workbuddy: workbuddy/default.svg
 trae: trae/mono.svg
 The WorkBuddy display uses the original foreground shapes without the background tile.

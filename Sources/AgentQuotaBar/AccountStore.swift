@@ -44,6 +44,7 @@ final class AccountStore {
     /// 每家 provider 的凭据字段；`edition` 这类账号相关但非密钥的字段也一并保存。
     static let credentialKeysByProvider: [String: [String]] = [
         "codex": ["authPath", "codexHome"],
+        "claude": ["token"],
         "deepseek": ["apiKey"],
         "opencode": ["apiKey", "cookie", "workspaceId"],
         "trae": ["edition"],
@@ -185,6 +186,8 @@ final class AccountStore {
             throw AccountStoreError.invalidFields("请填写 Go API Key 或 Zen Cookie")
         case "deepseek" where fields["apiKey"]?.isEmpty != false:
             throw AccountStoreError.invalidFields("请填写 API Key")
+        case "claude" where fields["token"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false:
+            throw AccountStoreError.invalidFields("请填写 Claude OAuth Access Token")
         case "workbuddy" where fields["token"]?.isEmpty != false:
             throw AccountStoreError.invalidFields("请填写账户 Token")
         case "trae" where !["cn", "sg", "solo", "solo-sg"].contains(fields["edition"] ?? ""):
@@ -202,6 +205,7 @@ final class AccountStore {
         id: String? = nil,
         makeActive: Bool = true
     ) throws -> ProviderAccount {
+        _ = config.reload()
         return try config.withRollback {
             guard ProviderRegistry.provider(withID: provider) != nil else {
                 throw AccountStoreError.invalidProvider(provider)
@@ -217,7 +221,7 @@ final class AccountStore {
 
             let now = Self.timestamp()
             let accountID = Self.uniqueID(
-                preferred: id ?? Self.makeID(label: label, account: account),
+                preferred: id ?? UUID().uuidString.lowercased(),
                 existing: existingIDs
             )
             var normalizedCredentials = Self.normalized(credentials, provider: provider)
@@ -226,7 +230,7 @@ final class AccountStore {
             let dict: [String: Any] = [
                 "id": accountID,
                 "label": label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? accountID : label,
+                    ? "未命名账户" : label,
                 "account": account ?? "",
                 "credentials": normalizedCredentials,
                 "createdAt": now,

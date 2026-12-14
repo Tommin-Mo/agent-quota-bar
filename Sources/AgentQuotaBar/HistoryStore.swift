@@ -51,9 +51,8 @@ final class HistoryStore {
             guard let date = FlexibleDateParser.date(from: stamp), Self.dayKey(date) == today,
                   entry.updatedAt.flatMap(FlexibleDateParser.date(from:)).map({ $0 < date }) ?? true else { continue }
             let hadSnapshot = entry.updatedAt != nil
-            let previousDay = entries
-                .filter({ $0.provider == provider.id && $0.date < today })
-                .max(by: { $0.date < $1.date })
+            let yesterday = calendar.date(byAdding: .day, value: -1, to: now).map { Self.dayKey($0, calendar: calendar) }
+            let previousDay = entries.first { $0.provider == provider.id && $0.date == yesterday }
             // 跨天第一帧不能从空基线开始，否则 00:00 到第一次刷新之间的
             // 消耗会被永久吞掉（Codex 最典型：前一天 99%，第二天首帧 0% 记成未使用）。
             if !hadSnapshot, let previous = previousDay {
@@ -64,12 +63,11 @@ final class HistoryStore {
                 entry.walletSamples = previous.walletSamples
                 entry.referenceWindow = previous.referenceWindow
                 entry.balanceUnit = previous.balanceUnit
-                entry.openingBalances = previous.openingBalances
                 if entry.identity == nil { entry.identity = previous.identity }
                 // Codex windows can carry a stale monotonic baseline from the
                 // old max() rule. Seed from the previous day's actual usage
                 // instead of copying that pinned value.
-                if provider.id == "codex",
+                if provider.id == "codex", previous.windows?.count == 1,
                    let reference = entry.referenceWindow,
                    let priorUsed = previous.usedPercent {
                     var seeded = entry.windows ?? [:]
@@ -123,7 +121,7 @@ final class HistoryStore {
             // explicit consumed counter it must not become history consumption.
             let walletDeltaReliable = !(provider.id == "doubao" && provider.consumed == nil)
             if walletDeltaReliable, let balance, let previous = lastBalance,
-               !counterAdvanced || currency?.isEmpty == false {
+               (lastCounter == nil && provider.consumed == nil) || currency?.isEmpty == false {
                 deltas.append((balanceUnit, max(0, previous - balance)))
             }
             let codex = provider.id == "codex"
@@ -131,7 +129,7 @@ final class HistoryStore {
             // old pinned baseline. If its baseline sits above its own observed
             // usage and the day has no totals yet, rebuild it from yesterday's
             // reading so today's consumption is not permanently zero.
-            if codex,
+            if codex, entry.windows?.count == 1, previousDay?.windows?.count == 1,
                (entry.dailyTotals?.values.reduce(0, +) ?? 0) == 0,
                let reference = entry.referenceWindow,
                let currentUsed = currentWindows[reference],
@@ -155,7 +153,7 @@ final class HistoryStore {
                         continue // Delayed reading from an already closed window.
                     }
                     let rolled = reset.map { end in
-                        guard let prior = FlexibleDateParser.date(from: entry.updatedAt) else { return false }
+                        guard let prior = FlexibleDateParser.date(from: entry.updatedAt ?? previousDay?.updatedAt) else { return false }
                         return (codex || prior.timeIntervalSince1970 * 1000 < end) && end <= date.timeIntervalSince1970 * 1000 &&
                             provider.metrics.contains { $0.label == label && ($0.resetAt ?? 0) > end }
                     } ?? false
@@ -259,10 +257,10 @@ final class HistoryStore {
     // MARK: - 查询
 
     /// 最近 N 天中某家的记录，从旧到新，缺失日期不补。
-    func entries(provider: String, days: Int = HistoryStore.retentionDays, now: Date = Date()) -> [UsageHistoryEntry] {
+    func entries(provider: String? = nil, days: Int = HistoryStore.retentionDays, now: Date = Date()) -> [UsageHistoryEntry] {
         let keep = Set(Self.dateKeys(days: days, now: now))
         return ((try? load()) ?? [])
-            .filter { $0.provider == provider && keep.contains($0.date) }
+            .filter { (provider == nil || $0.provider == provider) && keep.contains($0.date) }
             .sorted { $0.date < $1.date }
     }
 

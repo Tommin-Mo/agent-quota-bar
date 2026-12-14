@@ -1,13 +1,14 @@
 import AppKit
 
 enum DesignTheme: String, CaseIterable {
-    case original, glass, claude
+    case original, ink, glass, claude // Keep the saved keys, including "claude" for 赤陶.
 
     var title: String {
         switch self {
         case .original: return "墨绿"
-        case .glass: return "液态玻璃"
-        case .claude: return "Claude"
+        case .ink: return "水墨账簿"
+        case .glass: return "靛蓝双环"
+        case .claude: return "赤陶"
         }
     }
 
@@ -29,66 +30,56 @@ enum Theme {
         return nil
     }
 
-    private static func roundedFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        let base = NSFont.systemFont(ofSize: size, weight: weight)
-        guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
-        return NSFont(descriptor: descriptor, size: size) ?? base
+    static var cardRadius: CGFloat {
+        switch design {
+        case .original: return 10
+        case .ink: return 6
+        case .glass: return 16
+        case .claude: return 12
+        }
     }
 
     static func headingFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        headingFont(for: design, size: size, weight: weight)
+    }
+
+    static func headingFont(for design: DesignTheme, size: CGFloat, weight: NSFont.Weight) -> NSFont {
         switch design {
         case .claude:
-            if let font = NSFont(name: "Songti SC Bold", size: size) { return font }
-            return .systemFont(ofSize: size, weight: weight)
+            return NSFont(name: "Poppins-SemiBold", size: size) ?? NSFont(name: "Arial-BoldMT", size: size) ?? .systemFont(ofSize: size, weight: weight)
+        case .ink:
+            return NSFont(name: "Songti SC Bold", size: size) ?? NSFont(name: "STSongti-SC-Bold", size: size) ?? .systemFont(ofSize: size, weight: weight)
         case .glass:
-            return roundedFont(size: size, weight: weight)
+            return .systemFont(ofSize: size, weight: weight)
         case .original:
             return wenKaiFont(size: size, bold: weight == .bold || weight == .semibold)
                 ?? .systemFont(ofSize: size, weight: weight)
         }
     }
 
-    /// Service names are display text. Each theme has its own display voice:
-    /// Claude = Songti, glass = rounded SF, original = system.
     static func providerFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        headingFont(size: size, weight: weight)
+        if design == .claude { return NSFont(name: "Lora-Medium", size: size) ?? NSFont(name: "Georgia", size: size) ?? .systemFont(ofSize: size, weight: weight) }
+        return headingFont(size: size, weight: weight)
     }
 
-    /// Ordinary UI copy. The glass theme gets the rounded companion face;
-    /// Claude keeps small text sans because Songti is too airy at 11–12 pt.
     static func bodyFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        switch design {
-        case .glass: return roundedFont(size: size, weight: weight)
-        case .original: return wenKaiFont(size: size, bold: weight == .bold || weight == .semibold)
-            ?? .systemFont(ofSize: size, weight: weight)
-        case .claude: return NSFont(name: "Georgia", size: size) ?? .systemFont(ofSize: size, weight: weight)
-        }
+        if design == .claude && size >= 14 && weight == .regular { return providerFont(size: size, weight: weight) }
+        return .systemFont(ofSize: size, weight: weight)
     }
 
-    /// Small but important labels (period, reset time, units).
     static func metadataFont(size: CGFloat) -> NSFont {
-        switch design {
-        case .claude: return .systemFont(ofSize: size, weight: .semibold)
-        case .glass: return roundedFont(size: size, weight: .medium)
-        case .original: return wenKaiFont(size: size, bold: true) ?? .systemFont(ofSize: size, weight: .semibold)
-        }
+        .systemFont(ofSize: size, weight: .medium)
     }
 
-    /// Large metric values: serif in Claude, rounded in glass, system digits
-    /// in the original theme.
     static func valueFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        switch design {
-        case .claude: return .systemFont(ofSize: size, weight: weight)
-        case .glass: return roundedFont(size: size, weight: weight)
-        case .original: return wenKaiFont(size: size, bold: true)
-            ?? .systemFont(ofSize: size, weight: weight)
-        }
+        .monospacedDigitSystemFont(ofSize: size, weight: weight)
     }
 
     static var providerNameSize: CGFloat {
         switch design {
         case .claude: return 17
         case .original: return 18
+        case .ink: return 16
         case .glass: return 16
         }
     }
@@ -119,17 +110,17 @@ enum Theme {
     }
 
     static func dynamic(_ light: NSColor, _ dark: NSColor) -> NSColor {
-        // 每个颜色用唯一 name，避免 AppKit 按 name 缓存动态色时串色/固定在某一种外观。
-        NSColor(name: NSColor.Name("theme-\(UUID().uuidString)")) { appearance in
+        NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         }
     }
 
-    private static func role(_ original: (UInt32, UInt32), _ glass: (UInt32, UInt32), _ claude: (UInt32, UInt32)) -> NSColor {
+    private static func role(_ original: (UInt32, UInt32), _ glass: (UInt32, UInt32), _ claude: (UInt32, UInt32), _ ink: (UInt32, UInt32)? = nil) -> NSColor {
         NSColor(name: nil) { appearance in
             let pair: (UInt32, UInt32)
             switch design {
             case .original: pair = original
+            case .ink: pair = ink ?? original
             case .glass: pair = glass
             case .claude: pair = claude
             }
@@ -143,38 +134,37 @@ enum Theme {
         (node as? ProviderMarkView)?.refreshInk()
         (node as? GlidePopUpButton)?.applyColors()
         (node as? SettingsPopUpButton)?.refreshDesign()
-        (node as? QuotaTextField)?.refreshDesign()
         if let periods = node as? PeriodSegments {
             periods.selectedSegmentBezelColor = segmentTint
             periods.needsLayout = true
         }
         if let label = node as? ThemedLabel { label.applyRole(label.roleColor) }
         if let label = node as? ThemedWrappingLabel { label.textColor = label.roleColor.resolvedForAppearance() }
-        if let toggle = node as? AccentSwitch { toggle.rootView.model.objectWillChange.send() }
+        if let toggle = node as? AccentSwitch { toggle.needsLayout = true }
         node.needsDisplay = true
         node.subviews.forEach(refreshViews)
     }
 
     static var segmentTint: NSColor? { design == .glass ? nil : forest.resolvedForAppearance() }
 
-    static let background = role((0xF4F3EF, 0x111917), (0xF0F4F9, 0x161A21), (0xFAF9F5, 0x201F1D))
-    static let sidebar = role((0xEBEDE6, 0x17211D), (0xDEE8F3, 0x252D38), (0xEEECE4, 0x282622))
-    static let surface = role((0xFFFFFF, 0x1D2823), (0xFBFCFF, 0x202630), (0xFFFEFA, 0x292824))
+    static let background = role((0xFBFDFC, 0x0E2923), (0xF5F6F9, 0x18191D), (0xFAF9F5, 0x201E1B), (0xF8F7F0, 0x13232A))
+    static let sidebar = role((0xE2EBE0, 0x172A24), (0xDEE8F3, 0x252D38), (0xF0EFEA, 0x242421))
+    static let surface = role((0xFFFFFF, 0x1D2823), (0xFFFFFF, 0x24252A), (0xFFFEFA, 0x302C27), (0xFFFEF7, 0x21363F))
     static let surfaceAlt = role((0xF9F9F5, 0x243029), (0xF3F6FB, 0x272F3C), (0xF6F4EB, 0x312F2A))
-    static let text = role((0x131A1A, 0xE8EEF4), (0x192333, 0xEDF3FC), (0x141413, 0xFAF9F5))
-    static let secondary = role((0x4E5F5C, 0x97A6B4), (0x435568, 0xB2C1D1), (0x59564F, 0xC6C2B8))
+    static let text = role((0x152F2C, 0xEFF8EF), (0x1D2029, 0xF5F5F7), (0x27231E, 0xFAF6EC), (0x1D3632, 0xF1EBD9))
+    static let secondary = role((0x586D68, 0xAFC6B9), (0x5C606C, 0xB7BAC4), (0x70675F, 0xC5BBAE), (0x50655B, 0xB1C7C5))
     static let tertiary = role((0x596B67, 0x93A3B1), (0x566778, 0xA3B3C6), (0x686357, 0xB7B2A7))
-    static let separator = role((0xDADDD4, 0x34413B), (0xD6DFEA, 0x394554), (0xE2DFD4, 0x47443E))
+    static let separator = role((0xE3EDEA, 0x25423A), (0xDFE1E8, 0x38393F), (0xE2DDD4, 0x423E38), (0xD6DED4, 0x30464C))
     static let hover = role((0xE8EEE6, 0x28372E), (0xE2EAF4, 0x2F3C50), (0xF0EBE1, 0x39342E))
-    static let accent = role((0x0B6B5E, 0x86C6BD), (0x245C97, 0x9AC9FF), (0x9B4932, 0xE9A185))
-    static let accentSoft = role((0xDDF1ED, 0x103029), (0xDCEBFB, 0x263B51), (0xF6E6DC, 0x442F26))
+    static let accent = role((0x0B6B5E, 0x9AD9B1), (0x5353C7, 0xADAEFF), (0x9B4932, 0xE9A185), (0x20634F, 0xAAD5CB))
+    static let accentSoft = role((0xDDF1ED, 0x103029), (0xDCEBFF, 0x203B60), (0xF6E6DC, 0x442F26))
     static let forest = role((0x0B6B5E, 0x0B6B5E), (0x234D73, 0x294C6E), (0x85432F, 0x693B2D))
-    static let historyCaption = role((0xD6F0EB, 0xD6F0EB), (0x435568, 0xB2C1D1), (0x59564F, 0xC6C2B8))
     static let mint = role((0xD6F0EB, 0xD6F0EB), (0xE2F1FF, 0xE2F1FF), (0xFCEBDD, 0xFCEBDD))
     static let heatIdle = role((0xF0F0E9, 0x28332F), (0xECF0F5, 0x2C343F), (0xEFEDE5, 0x302F2B))
     static let heatLight = role((0xCCE7E2, 0x244A43), (0xD1E6FC, 0x304867), (0xF5D9C8, 0x563E32))
     static let heatMedium = role((0x87BDB4, 0x347562), (0x9FC3EC, 0x446183), (0xE9AE90, 0x785741))
-    static let heatHigh = role((0x0B6B5E, 0x78BDAA), (0x245C97, 0x9AC9FF), (0x9B4932, 0xE9A185))
+    static let heatHigh = role((0x0B6B5E, 0x78BDAA), (0x5353C7, 0xADAEFF), (0x9B4932, 0xE9A185), (0x20634F, 0xAAD5CB))
+    static let ornament = role((0xAC4935, 0xEF836E), (0x5353C7, 0xADAEFF), (0xD97757, 0xD97757))
     static let quotaHealthy = accent
     static let quotaWarning = role((0xB45309, 0xF5B544), (0x995300, 0xF7BD69), (0x8E5D12, 0xEBC278))
     static let quotaDanger = role((0xB82F37, 0xF87171), (0xBA2548, 0xFF8DA0), (0x9D2935, 0xF09091))
@@ -193,8 +183,6 @@ class ThemedSurfaceView: NSView {
         didSet { lastDesign = nil; updateDesignLayout() }
     }
     private var lastDesign: DesignTheme?
-    private var backdrop: NSVisualEffectView?
-    private let contrastTint = CALayer()
 
     func updateDesignLayout() {
         guard let designLayout, lastDesign != Theme.design else { return }
@@ -211,30 +199,6 @@ class ThemedSurfaceView: NSView {
                 window.backgroundColor = .clear
             }
             applySurface()
-        }
-    }
-
-    private func updateBackdrop(_ enabled: Bool) {
-        contrastTint.backgroundColor = (Theme.isDark() ? NSColor.black.withAlphaComponent(0.55)
-                                                       : NSColor.white.withAlphaComponent(0.30)).cgColor
-        guard enabled != (backdrop != nil) else { return }
-        if enabled {
-            let effect = NSVisualEffectView(frame: bounds)
-            effect.material = .popover
-            effect.blendingMode = .behindWindow
-            effect.state = .active
-            effect.wantsLayer = true
-            contrastTint.frame = effect.bounds
-            contrastTint.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-            effect.layer?.addSublayer(contrastTint)
-            effect.autoresizingMask = [.width, .height]
-            effect.setAccessibilityElement(false)
-            addSubview(effect, positioned: .below, relativeTo: nil)
-            backdrop = effect
-        } else {
-            contrastTint.removeFromSuperlayer()
-            backdrop?.removeFromSuperview()
-            backdrop = nil
         }
     }
 
@@ -289,10 +253,6 @@ class ThemedSurfaceView: NSView {
     func applySurface() {
         guard wantsLayer else { return }
         let workspace = NSWorkspace.shared
-        if isWindowCanvas {
-            updateBackdrop(Theme.design == .glass && !workspace.accessibilityDisplayShouldReduceTransparency
-                           && !workspace.accessibilityDisplayShouldIncreaseContrast)
-        }
         if isNavigationSurface {
             updateMaterial(reduceTransparency: workspace.accessibilityDisplayShouldReduceTransparency,
                            increaseContrast: workspace.accessibilityDisplayShouldIncreaseContrast)
@@ -300,7 +260,7 @@ class ThemedSurfaceView: NSView {
         // 显式外观优先（NSApp.appearance），避免 effectiveAppearance 晚一拍。
         let appearance = Theme.currentAppearance
         if let surfaceColor {
-            layer?.backgroundColor = (backdrop != nil || materialView != nil ? NSColor.clear : surfaceColor).resolvedForAppearance(appearance).cgColor
+            layer?.backgroundColor = (materialView != nil ? NSColor.clear : surfaceColor).resolvedForAppearance(appearance).cgColor
         }
         if let surfaceBorderColor {
             layer?.borderColor = surfaceBorderColor.resolvedForAppearance(appearance).cgColor

@@ -20,35 +20,103 @@ enum QuotaMotion {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    static func reveal(_ view: NSView, duration: TimeInterval = standard, offset: CGFloat = 0) {
+    /// Animate only presentation. Model values, hit testing and focus are final
+    /// before the next click, even when a transition is interrupted.
+    private static func target(_ view: NSView, key: String) -> CALayer? {
+        guard !reducesMotion, view.window?.isVisible == true, !view.isHiddenOrHasHiddenAncestor else {
+            view.layer?.removeAnimation(forKey: key)
+            return nil
+        }
         view.wantsLayer = true
-        guard let layer = view.layer else { return }
-        let currentOpacity = layer.presentation()?.opacity ?? layer.opacity
-        // Interrupting a page/row/value change should continue from where it
-        // is. Removing and re-adding from 0 causes a one-frame flash.
-        if layer.animation(forKey: "reveal") != nil, currentOpacity > 0.01 {
-            return
+        return view.layer
+    }
+
+    // Many actions can land inside one AppKit transaction. Start the clock
+    // now; a delayed commit must not replay an obsolete motion later.
+    private static func play(_ animation: CAAnimation, on layer: CALayer, key: String) {
+        let now = layer.convertTime(CACurrentMediaTime(), from: nil)
+        animation.beginTime = now
+        layer.add(animation, forKey: key)
+        // AppKit can defer retiring animations on occluded windows. Expire
+        // only the matching presentation, never a newer gesture or its model.
+        DispatchQueue.main.asyncAfter(deadline: .now() + animation.duration + 0.02) { [weak layer] in
+            guard let layer, layer.animation(forKey: key)?.beginTime == now else { return }
+            layer.removeAnimation(forKey: key)
         }
-        layer.removeAnimation(forKey: "reveal")
-        guard !reducesMotion else {
-            layer.opacity = 1
-            return
-        }
+    }
+
+    static func reveal(_ view: NSView, duration: TimeInterval = standard, offset: CGFloat = 0,
+                       horizontal: CGFloat = 0, initial: Float = 0.18) {
+        let key = "aqb.reveal"
+        guard let layer = target(view, key: key) else { return }
+        let interrupted = layer.animation(forKey: key) != nil
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 0
-        fade.toValue = 1
-        let group = CAAnimationGroup()
-        if offset != 0 {
-            let slide = CABasicAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = offset
+        fade.fromValue = interrupted ? max(initial, layer.presentation()?.opacity ?? initial) : initial
+        fade.toValue = layer.opacity
+        var tracks: [CAAnimation] = [fade]
+        if horizontal != 0 || offset != 0 {
+            let slide = CABasicAnimation(keyPath: horizontal != 0 ? "transform.translation.x" : "transform.translation.y")
+            slide.fromValue = horizontal != 0 ? horizontal : offset
             slide.toValue = 0
-            group.animations = [fade, slide]
-        } else {
-            group.animations = [fade]
+            tracks.append(slide)
         }
+        let group = CAAnimationGroup()
+        group.animations = tracks
         group.duration = duration
         group.timingFunction = enterEase
-        layer.add(group, forKey: "reveal")
+        play(group, on: layer, key: key)
+    }
+
+    static func page(_ view: NSView, forward: Bool) {
+        let delta: CGFloat = forward ? 9 : -9
+        reveal(view, offset: 0, horizontal: delta, initial: 0.45)
+    }
+
+    /// Reflow siblings from their previous visual position without animating
+    /// Auto Layout or delaying a new target frame.
+    static func shift(_ view: NSView, by distance: CGFloat) {
+        let key = "aqb.reflow"
+        guard abs(distance) > 0.5, let layer = target(view, key: key) else { return }
+        let slide = CABasicAnimation(keyPath: "position.y")
+        let residual = (layer.presentation()?.position.y ?? layer.position.y) - layer.position.y
+        slide.fromValue = layer.position.y + distance + (layer.animation(forKey: key) == nil ? 0 : residual)
+        slide.toValue = layer.position.y
+        slide.duration = layout
+        slide.timingFunction = enterEase
+        play(slide, on: layer, key: key)
+    }
+
+    static func pulse(_ view: NSView) {
+        let key = "aqb.press"
+        guard let layer = target(view, key: key) else { return }
+        let tap = CAKeyframeAnimation(keyPath: "opacity")
+        tap.values = [layer.opacity, layer.opacity * 0.62, layer.opacity]
+        tap.keyTimes = [0, 0.28, 1]
+        tap.duration = feedback
+        play(tap, on: layer, key: key)
+    }
+
+    static func background(_ view: NSView, to color: NSColor) {
+        guard let layer = view.layer else { return }
+        let key = "aqb.tint"
+        let old = layer.presentation()?.backgroundColor ?? layer.backgroundColor
+        let next = color.resolvedCGColor()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.backgroundColor = next
+        CATransaction.commit()
+        guard let old, old != next, target(view, key: key) != nil else { return }
+        let tint = CABasicAnimation(keyPath: "backgroundColor")
+        tint.fromValue = old
+        tint.toValue = next
+        tint.duration = feedback
+        tint.timingFunction = enterEase
+        play(tint, on: layer, key: key)
+    }
+
+    static func enter(_ window: NSWindow?) {
+        guard let content = window?.contentView else { return }
+        reveal(content, duration: standard, offset: 5, initial: 0.55)
     }
 
     /// Animate an unhidden view in. The model stays visible even if the
@@ -61,7 +129,7 @@ enum QuotaMotion {
 
     /// Animate a value/label-only change without moving layout.
     static func settle(_ view: NSView, duration: TimeInterval = feedback) {
-        reveal(view, duration: duration, offset: 2)
+        reveal(view, duration: duration, offset: 2, initial: 0.62)
     }
 }
 
@@ -157,7 +225,9 @@ class ThemeSegments: NSSegmentedControl {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let before = selectedSegment
         super.mouseDown(with: event)
+        if selectedSegment != before { QuotaMotion.pulse(self) }
         showsKeyboardFocus = false
         needsDisplay = true
     }
@@ -167,7 +237,7 @@ class ThemeSegments: NSSegmentedControl {
         super.keyDown(with: event)
     }
 
-    private func drawKeyboardFocus() {
+    func drawKeyboardFocus() {
         guard showsKeyboardFocus, window?.firstResponder === self, window?.isKeyWindow == true else { return }
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 5, yRadius: 5)
         path.lineWidth = 2
@@ -177,23 +247,29 @@ class ThemeSegments: NSSegmentedControl {
 
     override func draw(_ dirtyRect: NSRect) {
         defer { drawKeyboardFocus() }
-        guard Theme.design == .claude, segmentCount > 0 else { super.draw(dirtyRect); return }
+        guard segmentCount > 0 else { return }
         let slot = bounds.width / CGFloat(segmentCount)
         let bottom = isFlipped ? bounds.maxY - 2 : bounds.minY
-        Theme.separator.setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: bottom, width: bounds.width, height: 1)).fill()
+        Theme.accent.withAlphaComponent(0.09).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
         for index in 0..<segmentCount {
             let visual = userInterfaceLayoutDirection == .rightToLeft ? segmentCount - 1 - index : index
             let x = CGFloat(visual) * slot
             let selected = isSelected(forSegment: index)
             let active = isEnabled && isEnabled(forSegment: index)
             let text = (label(forSegment: index) ?? "") as NSString
-            let ink = active ? (selected ? Theme.accent : Theme.secondary) : NSColor.disabledControlTextColor
+            let solid = selected && Theme.design != .claude
+            if solid {
+                Theme.accent.withAlphaComponent(active ? 1 : 0.4).setFill()
+                NSBezierPath(roundedRect: NSRect(x: x + 2, y: 2, width: slot - 4, height: bounds.height - 4), xRadius: 6, yRadius: 6).fill()
+            }
+            let contrast: NSColor = Theme.isDark(effectiveAppearance) ? Theme.background : .white
+            let ink = active ? (solid ? contrast : Theme.accent) : NSColor.disabledControlTextColor
             let style: [NSAttributedString.Key: Any] = [.foregroundColor: ink,
                 .font: NSFont.systemFont(ofSize: 13, weight: selected ? .semibold : .regular)]
             let size = text.size(withAttributes: style)
             text.draw(at: NSPoint(x: x + (slot - size.width) / 2, y: bounds.midY - size.height / 2), withAttributes: style)
-            if selected {
+            if selected && !solid {
                 ink.setFill()
                 NSBezierPath(rect: NSRect(x: x + 4, y: bottom, width: slot - 8, height: 2)).fill()
             }
@@ -234,7 +310,7 @@ final class PeriodSegments: ThemeSegments {
         selectionLine.bounds = CGRect(x: 0, y: 0, width: max(2, slot - 12), height: 2)
         selectionLine.position = CGPoint(x: center, y: isFlipped ? bounds.height - 3 : 3)
         CATransaction.commit()
-        if shouldSlide && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if shouldSlide && !QuotaMotion.reducesMotion {
             let slide = CABasicAnimation(keyPath: "position.x")
             slide.fromValue = old
             slide.toValue = center

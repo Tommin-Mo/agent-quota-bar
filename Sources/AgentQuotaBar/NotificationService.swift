@@ -263,9 +263,9 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             "invalid api key", "invalid_api_key", "incorrect api key", "api key invalid",
             "unauthorized", "unauthenticated", "authentication failed", "auth failed",
             "cookie 已失效", "cookie 失效", "cookie expired", "cookie 无效", "invalid cookie",
-            "登录态", "登录已失效", "登录失效", "请重新登录", "重新登录", "未登录",
+            "登录态", "登录已失效", "登录已过期", "登录失效", "请重新登录", "重新登录", "未登录",
             "重新授权", "授权已过期", "未授权",
-            "token 已过期", "token expired", "invalid token", "invalid_grant",
+            "token 已过期", "token 已失效", "token expired", "invalid token", "invalid_grant",
             "credential", "凭据",
             "http 401", "http 403", "401 unauthorized", "403 forbidden",
         ]

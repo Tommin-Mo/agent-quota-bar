@@ -2,7 +2,23 @@
 # 由 LaunchAgent 每小时调用；是否真正签到由 collector --scheduled 判断。
 set -u
 setopt NULL_GLOB 2>/dev/null || true
-RES="$(cd "$(dirname "$0")" && pwd)"
+RES="${0:A:h}"
+# 用确定的跳过条件避免空启 Node。字段不合法时仍交给 collector 处理。
+cfg="${AGENT_QUOTA_CONFIG:-$HOME/.config/agent-quota/config.json}"
+if [[ -r "$cfg" ]] && zmodload zsh/datetime; then
+  strftime -s today '%Y-%m-%d'
+  strftime -s hour '%H'
+  if [[ "$(/usr/bin/plutil -extract checkin.auto raw -expect bool -o - "$cfg" 2>/dev/null)" == false ]]; then
+    exit 0
+  fi
+  if [[ "$(/usr/bin/plutil -extract checkin.lastDate raw -expect string -o - "$cfg" 2>/dev/null)" == "$today" ]]; then
+    exit 0
+  fi
+  scheduled=$(/usr/bin/plutil -extract checkin.hour raw -expect integer -o - "$cfg" 2>/dev/null)
+  if [[ "$scheduled" == <0-23> ]] && (( 10#$hour < scheduled )); then
+    exit 0
+  fi
+fi
 NODE="$(command -v node 2>/dev/null || true)"
 if [ -z "$NODE" ]; then
   for candidate in \

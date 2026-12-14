@@ -9,9 +9,14 @@ final class CostStore {
     static let shared = CostStore()
 
     static let defaultDays = 7
-    /// 与 collector 的 rolling 7 天不同，本地库回退按自然日统计，便于和历史文件对齐。
     static let openCodeProviderID = "opencode"
     static let cacheLifetime: TimeInterval = 30
+
+    private let database: URL
+
+    init(database: URL = CostStore.databaseURL) {
+        self.database = database
+    }
 
     private let lock = NSLock()
     private var cache: [String: CachedSeries] = [:]
@@ -118,7 +123,7 @@ final class CostStore {
     }
 
     func databaseAvailable() -> Bool {
-        FileManager.default.isReadableFile(atPath: Self.databaseURL.path)
+        FileManager.default.isReadableFile(atPath: database.path)
     }
 
     /// 清空缓存（例如用户刚完成一次 OpenCode 会话）。
@@ -180,21 +185,21 @@ final class CostStore {
         let clampedDays = max(1, days)
         let key = "\(Self.dayKey(now))-\(clampedDays)"
         lock.lock()
-        if let cached = cache[key], now.timeIntervalSince(cached.createdAt) < Self.cacheLifetime {
+        if let cached = cache[key], (0..<Self.cacheLifetime).contains(now.timeIntervalSince(cached.createdAt)) {
             lock.unlock()
             return cached
         }
         lock.unlock()
 
-        let result = Self.query(days: clampedDays, now: now)
+        let result = Self.query(database: database, days: clampedDays, now: now)
         lock.lock()
+        cache = cache.filter { (0..<Self.cacheLifetime).contains(now.timeIntervalSince($0.value.createdAt)) }
         cache[key] = result
         lock.unlock()
         return result
     }
 
-    private static func query(days: Int, now: Date) -> CachedSeries {
-        let database = Self.databaseURL
+    private static func query(database: URL, days: Int, now: Date) -> CachedSeries {
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: database.path),
               fileManager.isReadableFile(atPath: database.path) else {
@@ -227,10 +232,10 @@ final class CostStore {
             to: calendar.startOfDay(for: now)
         ) ?? calendar.startOfDay(for: now)
         let startMilliseconds = Int64(start.timeIntervalSince1970 * 1000)
-        let endMilliseconds = Int64((end.timeIntervalSince1970 + 1) * 1000)
+        let endMilliseconds = Int64(end.timeIntervalSince1970 * 1000)
         // 数据库可能用毫秒或秒；cutoff 必须换算成数据库单位，日期换算用每秒的数据库单位数。
         let startValue = startMilliseconds / Int64(millisecondsPerUnit)
-        let endValue = endMilliseconds / Int64(millisecondsPerUnit)
+        let endValue = endMilliseconds / Int64(millisecondsPerUnit) + 1
         let secondsDivisor = max(1, 1000 / millisecondsPerUnit)
 
         var rows: [DailyCost] = []
@@ -324,6 +329,9 @@ final class CostStore {
     /// 与 collector 的探测逻辑一致。
     private static func millisecondsPerDatabaseUnit(at database: URL, tables: Set<String>) -> Int {
         var parts: [String] = []
+        if tables.contains("session") {
+            parts.append("SELECT MAX(time_created) AS t FROM session")
+        }
         if tables.contains("session_v2") {
             parts.append("SELECT MAX(time_created) AS t FROM session_v2")
         }
@@ -340,12 +348,18 @@ final class CostStore {
         return maxTime < 1e11 ? 1000 : 1
     }
 
+    private static func columns(_ table: String, at database: URL) -> Set<String> {
+        let info = runSQL("PRAGMA table_info(\(table));", database: database) ?? []
+        return Set(info.compactMap { $0["name"] as? String })
+    }
+
     private static func messageDaily(
         at database: URL,
         start: Int64,
         end: Int64,
         secondsDivisor: Int
     ) -> [DailyCost]? {
+        let sessions = columns("session_message", at: database).contains("session_id") ? "COUNT(DISTINCT session_id)" : "0"
         let sql = """
         SELECT
           date(time_created / \(max(1, secondsDivisor)), 'unixepoch', 'localtime') AS day,
@@ -355,7 +369,8 @@ final class CostStore {
           COALESCE(SUM(CAST(json_extract(data, '$.tokens.reasoning') AS INTEGER)), 0) AS reasoning_tokens,
           COALESCE(SUM(CAST(COALESCE(json_extract(data, '$.tokens.cache.read'), json_extract(data, '$.tokens.cacheRead')) AS INTEGER)), 0) AS cache_read_tokens,
           COALESCE(SUM(CAST(COALESCE(json_extract(data, '$.tokens.cache.write'), json_extract(data, '$.tokens.cacheWrite')) AS INTEGER)), 0) AS cache_write_tokens,
-          COUNT(DISTINCT session_id) AS sessions
+          GROUP_CONCAT(DISTINCT json_extract(data, '$.modelID')) AS models,
+          \(sessions) AS sessions
         FROM session_message
         WHERE type = 'assistant'
           AND time_created >= \(start) AND time_created < \(end)
@@ -374,16 +389,20 @@ final class CostStore {
         end: Int64,
         secondsDivisor: Int
     ) -> [DailyCost]? {
-        // 表名只来自内部常量，不拼接外部输入。
+        // 表名和列名只来自内部常量。旧版数据库的可选字段可能缺失。
+        let names = columns(table, at: database)
+        func sum(_ name: String) -> String { names.contains(name) ? "COALESCE(SUM(\(name)), 0)" : "0" }
+        let models = names.contains("model") ? "GROUP_CONCAT(DISTINCT model)" : "NULL"
         let sql = """
         SELECT
           date(time_created / \(max(1, secondsDivisor)), 'unixepoch', 'localtime') AS day,
           COALESCE(SUM(cost), 0) AS cost,
-          COALESCE(SUM(tokens_input), 0) AS input_tokens,
-          COALESCE(SUM(tokens_output), 0) AS output_tokens,
-          COALESCE(SUM(tokens_reasoning), 0) AS reasoning_tokens,
-          COALESCE(SUM(tokens_cache_read), 0) AS cache_read_tokens,
-          COALESCE(SUM(tokens_cache_write), 0) AS cache_write_tokens,
+          \(sum("tokens_input")) AS input_tokens,
+          \(sum("tokens_output")) AS output_tokens,
+          \(sum("tokens_reasoning")) AS reasoning_tokens,
+          \(sum("tokens_cache_read")) AS cache_read_tokens,
+          \(sum("tokens_cache_write")) AS cache_write_tokens,
+          \(models) AS models,
           COUNT(*) AS sessions
         FROM \(table)
         WHERE time_created >= \(start) AND time_created < \(end)
@@ -403,12 +422,16 @@ final class CostStore {
             cacheRead: intValue(row["cache_read_tokens"]),
             cacheWrite: intValue(row["cache_write_tokens"])
         )
-        return DailyCost(
+        var daily = DailyCost(
             date: day,
             cost: max(0, numberValue(row["cost"]) ?? 0),
             tokens: tokens,
             sessions: intValue(row["sessions"])
         )
+        if let names = row["models"] as? String {
+            daily.models = Set(names.split(separator: ",").map(String.init))
+        }
+        return daily
     }
 
     // MARK: - sqlite3 子进程
@@ -439,8 +462,8 @@ final class CostStore {
             return nil
         }
 
-        let watchdog = DispatchWorkItem {
-            if process.isRunning { process.terminate() }
+        let watchdog = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { process.terminate() }
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10, execute: watchdog)
 

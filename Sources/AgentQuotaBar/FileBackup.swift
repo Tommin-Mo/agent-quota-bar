@@ -12,6 +12,14 @@ enum FileBackup {
         file.deletingLastPathComponent().appendingPathComponent(directoryName, isDirectory: true)
     }
 
+    private static func isBackup(_ url: URL, prefix: String) -> Bool {
+        let name = url.lastPathComponent
+        guard name.hasPrefix(prefix + "-"),
+              String(name.dropFirst(prefix.count + 1)).range(of: #"^[0-9]{8}-[0-9]{6}\.json$"#, options: .regularExpression) != nil,
+              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true
+    }
+
     /// Copy the current file before replacing it. Throttled per file so a
     /// once-a-minute history refresh does not churn the backup directory.
     @discardableResult
@@ -24,7 +32,7 @@ enum FileBackup {
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let prefix = file.deletingPathExtension().lastPathComponent
         let existing = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
-        let matching = existing.filter { $0.lastPathComponent.hasPrefix(prefix + "-") && $0.pathExtension == "json" }
+        let matching = existing.filter { isBackup($0, prefix: prefix) }
         if let newest = matching.compactMap({ try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }).max(),
            now.timeIntervalSince(newest) < minimumInterval {
             return nil
@@ -37,6 +45,7 @@ enum FileBackup {
         guard !fm.fileExists(atPath: destination.path) else { return destination }
         do {
             try fm.copyItem(at: file, to: destination)
+            try fm.setAttributes([.modificationDate: now], ofItemAtPath: destination.path)
         } catch {
             return nil
         }
@@ -47,7 +56,7 @@ enum FileBackup {
     private static func prune(directory: URL, prefix: String) {
         let fm = FileManager.default
         let files = ((try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? [])
-            .filter { $0.lastPathComponent.hasPrefix(prefix + "-") && $0.pathExtension == "json" }
+            .filter { isBackup($0, prefix: prefix) }
             .sorted {
                 let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast

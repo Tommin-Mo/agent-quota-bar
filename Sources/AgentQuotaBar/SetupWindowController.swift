@@ -11,7 +11,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private var loginWindows: [WebLoginWindowController] = []
     private let statusLabel = NSTextField(labelWithString: "")
     private var validationRevision = UUID()
-    private let saveButton = NSButton()
+    private let saveButton = ThemeButton()
     private let container = ThemedSurfaceView()
     private let stack = NSStackView()
     private var segmented: NSSegmentedControl?
@@ -136,7 +136,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         case "opencode": return "Go 订阅用量，或 Zen 预付余额"
         case "codex": return "自动读取本机 Codex 登录态"
         case "trae": return "自动读取并解密本机 Trae 登录态"
-        case "doubao": return "Cookie 登录态 · 每日签到 / 累计额度"
+        case "doubao": return "订阅可用额度"
         default: return ""
         }
     }
@@ -161,25 +161,25 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         desc.alignment = .center
         panel.addArrangedSubview(desc)
 
-        let primary = NSButton(title: primaryActionTitle(), target: self, action: #selector(primaryAction))
+        let primary = ThemeButton(title: primaryActionTitle(), target: self, action: #selector(primaryAction))
         actionButton = primary
         primary.bezelStyle = .rounded
         primary.controlSize = .large
-        primary.bezelColor = Theme.accent
+        primary.primaryAction = true
         primary.keyEquivalent = "\r"
 
-        let browser = NSButton(title: "用浏览器打开", target: self, action: #selector(openPage))
+        let browser = ThemeButton(title: "用浏览器打开", target: self, action: #selector(openPage))
         browserButton = browser
         browser.isHidden = providerID == "deepseek" || (providerID == "opencode" && !startZen)
         browser.bezelStyle = .inline
         browser.isBordered = false
-        browser.contentTintColor = Theme.secondary
+        browser.contentTintColor = Theme.accent
         browser.font = .systemFont(ofSize: 11)
 
-        let copy = NSButton(title: "复制步骤", target: self, action: #selector(copySteps))
+        let copy = ThemeButton(title: "复制步骤", target: self, action: #selector(copySteps))
         copy.bezelStyle = .inline
         copy.isBordered = false
-        copy.contentTintColor = Theme.secondary
+        copy.contentTintColor = Theme.accent
         copy.font = .systemFont(ofSize: 11)
 
         let actions = NSStackView(views: providerID == "workbuddy" ? [primary, copy] : [primary, browser, copy])
@@ -202,7 +202,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
             rows.append(fieldGroup(title: "API Key", key: "providers.deepseek.apiKey",
                                    placeholder: "sk-...", secure: true))
         case "opencode":
-            let control = NSSegmentedControl(
+            let control = ThemeSegments(
                 labels: ["Go 订阅", "Zen 余额"],
                 trackingMode: .selectOne,
                 target: self,
@@ -256,7 +256,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     private func infoCard() -> NSView {
         var rows: [NSView] = []
-        let status = label(automaticDescription(), size: 11.5, color: Theme.secondary)
+        let status = wrappingLabel(automaticDescription(), size: 12, color: Theme.secondary, width: 430)
         status.maximumNumberOfLines = 3
         status.lineBreakMode = .byWordWrapping
         status.preferredMaxLayoutWidth = 450
@@ -287,7 +287,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         }
 
         if providerID == "trae" {
-            let popup = NSPopUpButton()
+            let popup = SettingsPopUpButton()
             popup.bezelStyle = .texturedRounded
             for (code, title) in ProviderRegistry.traeEditions {
                 popup.addItem(withTitle: title)
@@ -318,16 +318,16 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.isHidden = true
 
-        let paste = NSButton(title: "从剪贴板粘贴", target: self, action: #selector(pasteFromClipboard))
+        let paste = ThemeButton(title: "从剪贴板粘贴", target: self, action: #selector(pasteFromClipboard))
         paste.bezelStyle = .inline
         paste.isBordered = false
         paste.font = .systemFont(ofSize: 10.5)
-        paste.contentTintColor = Theme.secondary
+        paste.contentTintColor = Theme.accent
 
         saveButton.title = isAutomaticProvider ? "重新检测" : "保存并验证"
         saveButton.bezelStyle = .rounded
         saveButton.controlSize = .large
-        saveButton.bezelColor = Theme.accent
+        saveButton.primaryAction = true
         saveButton.target = self
         saveButton.action = #selector(saveAndVerify)
 
@@ -346,13 +346,13 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private func fieldGroup(title: String, key: String, placeholder: String, secure: Bool) -> NSView {
         let titleLabel = label(title, size: 10.5, color: Theme.secondary)
         let field: NSTextField = secure ? NSSecureTextField() : NSTextField()
-        field.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        FormStyle.apply(to: field)
         let stored = service.config.string(key)
         field.placeholderString = secure && !stored.isEmpty ? "已保存，留空保留" : placeholder
         field.stringValue = secure ? "" : stored
         field.setAccessibilityLabel(title)
         field.translatesAutoresizingMaskIntoConstraints = false
-        field.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        field.heightAnchor.constraint(equalToConstant: FormStyle.height).isActive = true
         fields[key] = field
 
         let group = NSStackView(views: [titleLabel, field])
@@ -393,7 +393,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func codexLinkButton(_ title: String, action: Selector) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
+        let button = ThemeButton(title: title, target: self, action: action)
         button.bezelStyle = .inline
         button.isBordered = false
         button.font = .systemFont(ofSize: 10.5, weight: .medium)
@@ -604,7 +604,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         """
         1. 在豆包网页版或客户端登录个人账号。
         2. 用浏览器开发者工具 → Application → Cookies → doubao.com，复制 sessionid 和 sessionid_ss，拼成 `sessionid=...; sessionid_ss=...`。
-        3. 粘贴后保存并验证；签到接口只支持个人账号，工作/企业账号可能没有每日签到活动。
+        3. 粘贴后保存并验证。
         """
     }
 
@@ -701,7 +701,8 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     @objc private func toggleManual() {
         guard let manualGroup else { return }
         manualGroup.isHidden.toggle()
-        if !manualGroup.isHidden { QuotaMotion.show(manualGroup, offset: 2) }
+        if !manualGroup.isHidden { QuotaMotion.reveal(manualGroup, offset: 4) }
+        else { QuotaMotion.settle(manualGroup.superview ?? container) }
         manualToggle?.title = manualGroup.isHidden ? "手动填写 Token / 查看 F12 步骤" : "收起手动填写"
         resizeWindowToFit()
     }
@@ -751,11 +752,11 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         let wasZenHidden = zenGroup?.isHidden ?? true
         if goMode {
             goGroup?.isHidden = false
-            if wasGoHidden, let goGroup { QuotaMotion.show(goGroup, offset: 0) }
+            if wasGoHidden, let goGroup { QuotaMotion.page(goGroup, forward: false) }
             zenGroup?.isHidden = true
         } else {
             zenGroup?.isHidden = false
-            if wasZenHidden, let zenGroup { QuotaMotion.show(zenGroup, offset: 0) }
+            if wasZenHidden, let zenGroup { QuotaMotion.page(zenGroup, forward: true) }
             goGroup?.isHidden = true
         }
         resizeWindowToFit()
@@ -766,6 +767,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         statusLabel.stringValue = text
         statusLabel.textColor = color
         resizeWindowToFit()
+        QuotaMotion.settle(statusLabel)
     }
 
     @objc private func saveAndVerify() {
@@ -833,14 +835,6 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
                         self.showStatus("配置保存失败", color: Theme.danger)
                         return
                     }
-                    if self.providerID == "doubao", changed["cookie"] != nil {
-                        // 换号后旧账号的 inactive/失败结果不能继续算今天已完成。
-                        config.set("checkin.results.doubao", "")
-                        config.set("checkin.lastDate", "")
-                        config.set("checkin.lastSummary", "")
-                        config.set("checkin.resultDate", "")
-                        try? config.save()
-                    }
                     let value = status.primaryMetric.map(status.valueText) ?? status.detail ?? "已连接"
                     self.showStatus("✓ 已连接 · \(value)", color: status.status == "warn" ? Theme.warning : Theme.success)
                     self.onSaved()
@@ -855,9 +849,9 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     }
 
     override func showWindow(_ sender: Any?) {
+        let opening = window?.isVisible == false
         super.showWindow(sender)
-        let currentStatus = service.snapshot?.providers.first(where: { $0.id == providerID })?.status
-        _ = currentStatus
+        if opening { QuotaMotion.enter(window) }
     }
 
     func windowWillClose(_ notification: Notification) {

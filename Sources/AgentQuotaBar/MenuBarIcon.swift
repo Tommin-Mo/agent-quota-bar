@@ -1,61 +1,65 @@
 import AppKit
 
 struct MenuBarIcon {
+    private struct Label: Equatable {
+        let provider: String
+        let text: String
+        let scale: CGFloat
+        let hasLimit: Bool
+    }
+    private let label: Label
     let foreground: NSImage
     let progress: NSImage?
     var size: NSSize { foreground.size }
 
-    static func make(provider: String, value: String, remaining: Double?, scale: CGFloat = 1.25) -> Self {
+    static func make(provider: String, value: String, remaining: Double?, severity: QuotaSeverity? = nil, scale: CGFloat = 1.25, reusing previous: Self? = nil) -> Self {
         let s = max(0.3, scale)
         let logoSize = 12 * s
-        let ringSize = 15.4 * s
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 10 * s, weight: .medium)
-        let text = value as NSString
-        let textSize = text.size(withAttributes: [.font: font])
-        let hasRing = remaining != nil
-        let padding = hasRing ? 0 : 4 * s
-        let valueX = padding + logoSize + (hasRing ? 2.5 : 2) * s
-        let size = NSSize(width: valueX + (hasRing ? ringSize : textSize.width) + padding, height: ringSize + 2)
-        let ring = NSRect(x: valueX, y: (size.height - ringSize) / 2, width: ringSize, height: ringSize)
-        let foreground = NSImage(size: size, flipped: false) { _ in
-            let logo = NSRect(x: padding, y: (size.height - logoSize) / 2, width: logoSize, height: logoSize)
-            drawLogo(provider: provider, in: logo, ink: .black)
-            if hasRing {
-                NSColor.black.withAlphaComponent(0.27).setStroke()
-                arc(in: ring, fraction: 1).stroke()
-                let digits = NSFont.monospacedDigitSystemFont(ofSize: ringSize * (value.count > 2 ? 0.32 : 0.40), weight: .semibold)
-                let attrs: [NSAttributedString.Key: Any] = [.font: digits, .foregroundColor: NSColor.black]
-                let measured = text.size(withAttributes: attrs)
-                text.draw(at: NSPoint(x: ring.midX - measured.width / 2, y: ring.midY - measured.height / 2), withAttributes: attrs)
-            } else {
-                text.draw(at: NSPoint(x: valueX, y: (size.height - textSize.height) / 2), withAttributes: [.font: font, .foregroundColor: NSColor.black])
+        let height = ceil(15.4 * s + 2)
+        let hasLimit = remaining != nil
+        let font = NSFont.monospacedDigitSystemFont(ofSize: (hasLimit ? 8.5 : 9.5) * s, weight: .medium)
+        let text = (hasLimit ? value + "%" : value) as NSString
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+        let textSize = text.size(withAttributes: attrs)
+        let padding = hasLimit ? 0 : 2 * s
+        let valueX = padding + logoSize + 2.5 * s
+        let width = hasLimit ? max(textSize.width, ("88%" as NSString).size(withAttributes: attrs).width) : textSize.width
+        let size = NSSize(width: ceil(valueX + width + padding), height: height)
+        let track = NSRect(x: valueX, y: 1.5 * s, width: width, height: max(1, 1.25 * s))
+        // Reuse only the immutable template currently on screen. Local SVG
+        // files can change independently, and the colored bar is always live.
+        let label = Label(provider: provider, text: value, scale: s, hasLimit: hasLimit)
+        let foreground: NSImage
+        if let previous, previous.label == label, previous.size == size,
+           ProviderRegistry.builtins.contains(where: { $0.id == provider }) {
+            foreground = previous.foreground
+        } else {
+            foreground = NSImage(size: size, flipped: false) { _ in
+                let logo = NSRect(x: padding, y: (size.height - logoSize) / 2, width: logoSize, height: logoSize)
+                drawLogo(provider: provider, in: logo, ink: .black)
+                if hasLimit {
+                    NSColor.black.withAlphaComponent(0.22).setFill()
+                    NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
+                }
+                text.draw(at: NSPoint(x: valueX + (width - textSize.width) / 2,
+                                       y: (height - textSize.height) / 2 + (hasLimit ? s : 0)), withAttributes: attrs)
+                return true
             }
-            return true
+            foreground.isTemplate = true
         }
-        foreground.isTemplate = true
         let progress = remaining.flatMap { remaining -> NSImage? in
             guard remaining > 0 else { return nil }
             let image = NSImage(size: size, flipped: false) { _ in
-                let green = Theme.isDark(NSAppearance.currentDrawing()) ? Theme.hex(0x53D883) : Theme.hex(0x178544)
-                green.setStroke()
-                let stroke = arc(in: ring, fraction: min(1, remaining / 100))
-                stroke.lineCapStyle = .round
-                stroke.stroke()
+                (severity ?? QuotaSeverity.from(remaining: remaining)).color.setFill()
+                var bar = track
+                bar.size.width = max(track.height, track.width * min(1, remaining / 100))
+                NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
                 return true
             }
             image.cacheMode = .never
             return image
         }
-        return Self(foreground: foreground, progress: progress)
-    }
-
-    private static func arc(in rect: NSRect, fraction: Double) -> NSBezierPath {
-        let path = NSBezierPath()
-        path.lineWidth = max(1.25, rect.width * 0.085)
-        path.appendArc(withCenter: NSPoint(x: rect.midX, y: rect.midY),
-                       radius: (rect.width - path.lineWidth) / 2,
-                       startAngle: 90, endAngle: 90 - 360 * fraction, clockwise: true)
-        return path
+        return Self(label: label, foreground: foreground, progress: progress)
     }
 
     func draw(in rect: NSRect) {
@@ -94,7 +98,7 @@ struct MenuBarIcon {
 
 }
 
-// Only the arc needs a color of its own. AppKit draws the template underneath
+// Only the progress line needs a color of its own. AppKit draws the template underneath
 // with the same foreground and highlight treatment as adjacent status items.
 final class MenuBarProgressView: NSView {
     var progress: NSImage? { didSet { needsDisplay = true } }

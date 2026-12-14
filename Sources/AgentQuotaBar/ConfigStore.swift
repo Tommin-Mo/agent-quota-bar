@@ -73,6 +73,8 @@ final class ConfigStore {
     private(set) var values: [String: Any]
     /// 本进程修改过、尚未落盘的键（点分路径）。
     private var dirtyKeys: Set<String> = []
+    // Account arrays are edited as a whole. Do not overwrite another writer's changes.
+    private var originalAccounts: [String: NSArray] = [:]
     /// 读取配置失败的原因（例如文件损坏），供 UI 提示一次。
     private(set) var loadError: String?
     /// 最近一次保存失败的原因。
@@ -151,8 +153,9 @@ final class ConfigStore {
     func withRollback<T>(_ change: () throws -> T) throws -> T {
         let previous = values
         let keys = dirtyKeys
+        let accounts = originalAccounts
         do { return try change() }
-        catch { values = previous; dirtyKeys = keys; throw error }
+        catch { values = previous; dirtyKeys = keys; originalAccounts = accounts; throw error }
     }
 
     func save() throws {
@@ -186,6 +189,12 @@ final class ConfigStore {
         var merged: [String: Any]
         if let onDisk {
             merged = onDisk
+            for (path, original) in originalAccounts {
+                let current = Self.readValue(at: path, in: onDisk) as? NSArray ?? []
+                guard current.isEqual(original) else {
+                    throw AccountStoreError.invalidFields("账户列表已更新，请重新打开账户管理后重试。")
+                }
+            }
             for path in dirtyKeys {
                 guard let value = Self.readValue(at: path, in: values) else { continue }
                 Self.setValue(value, at: path, in: &merged)
@@ -199,6 +208,7 @@ final class ConfigStore {
         try FileWriteLock.writeAtomically(data, to: url)
         values = merged
         dirtyKeys.removeAll()
+        originalAccounts.removeAll()
         lastSaveError = nil
     }
 
@@ -249,6 +259,9 @@ final class ConfigStore {
 
     func set(_ path: String, _ value: Any) {
         guard !path.isEmpty else { return }
+        if path.hasSuffix(".accounts"), originalAccounts[path] == nil {
+            originalAccounts[path] = read(path) as? NSArray ?? []
+        }
         Self.setValue(value, at: path, in: &values)
         dirtyKeys.insert(path)
     }

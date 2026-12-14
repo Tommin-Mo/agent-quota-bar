@@ -11,7 +11,7 @@ enum ProviderErrorText {
             return "DNS 解析失败"
         }
         if text.contains("timed out") || text.contains("timeout") || text.contains("etimedout")
-            || text.contains("econnreset") || text.contains("curl: (28)") {
+            || text.contains("连接超时") || text.contains("econnreset") || text.contains("curl: (28)") {
             return "连接超时"
         }
         if text.contains("network is unreachable") || text.contains("no route to host") {
@@ -20,7 +20,7 @@ enum ProviderErrorText {
         if text.contains("connection refused") || text.contains("failed to connect") || text.contains("curl: (7)") {
             return "无法连接服务器"
         }
-        if text.contains("401") || text.contains("unauthorized") || text.contains("登录态") {
+        if text.contains("401") || text.contains("unauthorized") || text.contains("登录态") || text.contains("登录已过期") || text.contains("token 已失效") {
             return "登录态失效"
         }
         if text.contains("403") || text.contains("forbidden") {

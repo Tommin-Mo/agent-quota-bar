@@ -1,8 +1,8 @@
 import Foundation
 
-/// 今日实际消费：
+/// 按同一天、同一身份的有效读数估算消费：
 /// - DeepSeek：相邻两次余额的下降额累加，覆盖外部调用；充值/赠金上涨不计。
-/// - Trae / WorkBuddy：累计消费计数器 - 当天 0 点基线；签到与充值不影响累计消费。
+/// - Trae / WorkBuddy：只累计消费计数器的正向增量，计数器归零时重新建立基线。
 ///
 /// App 的 60s 轮询与 LaunchAgent 的 5 分钟采样会并发运行，采集结果可能乱序到达。
 /// 每份 provider 状态都记录快照的 `updatedAt`，只接受比已记录更新的快照，
@@ -30,6 +30,7 @@ final class UsageTracker {
         var trae: ConsumedState?
         var workbuddy: ConsumedState?
         var spentByIdentity: [String: Double]? = nil
+        var readingByIdentity: [String: Double]? = nil
     }
 
     private let fileURL: URL
@@ -65,6 +66,13 @@ final class UsageTracker {
             state = State(day: Self.dayKey, deepseek: nil, trae: nil, workbuddy: nil)
         }
 
+        // Keep one baseline per account, including the active account from older state files.
+        if state.readingByIdentity == nil {
+            state.readingByIdentity = [:]
+            if let row = state.deepseek, let id = row.identity { state.readingByIdentity?["deepseek:" + id] = row.lastBalance }
+            if let row = state.trae, let id = row.identity { state.readingByIdentity?["trae:" + id] = row.baseline }
+            if let row = state.workbuddy, let id = row.identity { state.readingByIdentity?["workbuddy:" + id] = row.baseline }
+        }
         func freshStamp(for provider: ProviderStatus, after stored: String?) -> String? {
             let stamp = provider.sampledAt ?? snapshot.sampledAt ?? snapshot.updatedAt
             guard let incoming = FlexibleDateParser.date(from: stamp), Calendar.current.isDateInToday(incoming),
@@ -75,14 +83,11 @@ final class UsageTracker {
            let deepseek = snapshot.providers.first(where: { $0.id == "deepseek" }),
            deepseek.isUsable, deepseek.cached != true, let balance = deepseek.balance,
            let stamp = freshStamp(for: deepseek, after: state.deepseek?.updatedAt) {
-            if var current = state.deepseek, current.identity == deepseek.identity {
-                current.spent += max(0, current.lastBalance - balance)
-                current.lastBalance = balance
-                current.updatedAt = stamp
-                state.deepseek = current
-            } else {
-                state.deepseek = DeepSeekState(lastBalance: balance, spent: state.spentByIdentity?["deepseek:" + deepseek.identity] ?? 0, identity: deepseek.identity, updatedAt: stamp)
-            }
+            let key = "deepseek:" + deepseek.identity
+            let delta = max(0, (state.readingByIdentity?[key] ?? balance) - balance)
+            let previous = state.deepseek?.identity == deepseek.identity ? state.deepseek?.spent : state.spentByIdentity?[key]
+            state.deepseek = DeepSeekState(lastBalance: balance, spent: (previous ?? 0) + delta, identity: deepseek.identity, updatedAt: stamp)
+            state.readingByIdentity?[key] = balance
             if state.spentByIdentity == nil { state.spentByIdentity = [:] }
             let spent = state.deepseek?.spent
             state.spentByIdentity?["deepseek:" + deepseek.identity] = spent
@@ -94,17 +99,11 @@ final class UsageTracker {
                   provider.isUsable, provider.cached != true, let consumed = provider.consumed else { continue }
             let keyPath = id == "trae" ? \State.trae : \State.workbuddy
             guard let stamp = freshStamp(for: provider, after: state[keyPath: keyPath]?.updatedAt) else { continue }
-            if var current = state[keyPath: keyPath], current.identity == provider.identity {
-                if consumed >= current.baseline {
-                    // 套餐周期重置/过期套餐被移除时不能重算，否则今日消耗会从 200 掉到 5。
-                    current.spent += max(0, consumed - current.baseline)
-                }
-                current.baseline = consumed
-                current.updatedAt = stamp
-                state[keyPath: keyPath] = current
-            } else {
-                state[keyPath: keyPath] = ConsumedState(baseline: consumed, spent: state.spentByIdentity?[id + ":" + provider.identity] ?? 0, identity: provider.identity, updatedAt: stamp)
-            }
+            let key = id + ":" + provider.identity
+            let delta = max(0, consumed - (state.readingByIdentity?[key] ?? consumed))
+            let previous = state[keyPath: keyPath]?.identity == provider.identity ? state[keyPath: keyPath]?.spent : state.spentByIdentity?[key]
+            state[keyPath: keyPath] = ConsumedState(baseline: consumed, spent: (previous ?? 0) + delta, identity: provider.identity, updatedAt: stamp)
+            state.readingByIdentity?[key] = consumed
             if state.spentByIdentity == nil { state.spentByIdentity = [:] }
             let spent = state[keyPath: keyPath]?.spent
             state.spentByIdentity?[id + ":" + provider.identity] = spent
@@ -113,9 +112,10 @@ final class UsageTracker {
         save()
     }
 
-    func todaySpent(for providerID: String) -> Double? {
+    func todaySpent(for providerID: String, identity: String? = nil) -> Double? {
         reloadState()
         guard state.day == Self.dayKey else { return nil }
+        if let identity { return state.spentByIdentity?[providerID + ":" + identity] }
         switch providerID {
         case "deepseek": return state.deepseek?.spent
         case "trae": return state.trae?.spent

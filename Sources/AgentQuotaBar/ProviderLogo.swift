@@ -59,6 +59,7 @@ enum ProviderLogo {
             element.attribute(forName: "fill")?.stringValue = "#000"
         }
         root.setChildren(shapes)
+        root.attribute(forName: "viewBox")?.stringValue = "0 -8 344 344"
         return source.xmlData
     }
 

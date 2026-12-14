@@ -1,45 +1,40 @@
 import AppKit
 
-/// 独立的用量历史窗口：按月展示每天的使用强度。
-/// 颜色只用一个绿色色相，用深浅表达级别，避免把不同 provider 的额度单位硬凑在一起。
+/// 独立的用量历史窗口：按最近 35 个自然日展示使用强度。
+/// 同一主题用色阶表达可折算的消耗比例，斜纹表示只有绝对用量。
 final class HistoryWindowController: NSWindowController, NSWindowDelegate {
-    private let scopeMenu = NSMenu(title: "历史视图")
-    private let mainScopeItem = NSMenuItem()
+    private let trend = TokenTrend()
+    private var localDays: [String: LocalUsageSummary] = [:]
     private let heading = ThemedLabel(labelWithString: "用量历史")
     private let monthLabel = ThemedLabel(labelWithString: "")
-    private static let windowSize = NSSize(width: 840, height: 506)
-    private let yearLabel = ThemedLabel(labelWithString: "")
+    private static let windowSize = NSSize(width: 928, height: 602)
     private let activeCount = ThemedLabel(labelWithString: "")
     private let streakCount = ThemedLabel(labelWithString: "")
     private let selectedDate = ThemedLabel(labelWithString: "")
     private let weekdayLabel = ThemedLabel(labelWithString: "")
-    private let coverageLabel = ThemedLabel(labelWithString: "")
-    private let usageLabel = ThemedLabel(labelWithString: "")
-    private let usageBreakdownTitle = ThemedLabel(labelWithString: "本地 Token")
-    private let usageBreakdownLabel = ThemedLabel(labelWithString: "")
-    private var usageBreakdownView: NSView?
-    private var usageBreakdownSeparator: NSView?
-    private var usageRequestGeneration = 0
-    private var localUsageGeneration = 0
-    private var cardBottom: NSLayoutConstraint!
-    private weak var statusRow: NSStackView?
+    private let tokenTitle = label("当日用量", size: 13, weight: .semibold)
+    private let tokenTotal = label("", size: 18, weight: .semibold, color: Theme.accent, monospaced: true)
+    private let tokenInfo = label("", size: 11, color: Theme.secondary)
+    private static let tokenNames = ["输入", "其中缓存", "输出", "其他"]
+    private let tokenFields = HistoryWindowController.tokenNames.map { _ in
+        label("—", size: 15, weight: .medium, monospaced: true)
+    }
+    private var usageRequest: Progress?
     private var entriesForDay: [String: [UsageHistoryEntry]] = [:]
     private var cellsByDay: [String: HistoryDayCell] = [:]
     private var ratingPopover: NSPopover?
-    private let currentLabel = ThemedLabel(labelWithString: "")
     private let calendarStack = MonthGrid()
     private let detailRows = LedgerStack()
-    private var selectedDay = ""
-    private var lastCalendarRevealKey = ""
-    private var overallLocation: (month: Int, day: String)?
-    private let backButton = NSButton()
-    private let scopeButton = NSButton()
+    private(set) var selectedDay: String
+    var onClose: (() -> Void)?
+    private var loadedProviders: Set<String> = []
     private var dayButtons: [HistoryDayCell] = []
     private let legendRow = NSStackView()
     private var localUsageProviders: Set<String> {
-        providerID == "all" ? ["codex", "opencode"] : [providerID]
+        var ids = Set(visibleIDs).intersection(["codex", "opencode"])
+        if !ConfigStore().bool("providers.opencode.costEnabled", default: true) { ids.remove("opencode") }
+        return ids
     }
-    private var providerID: String
     private var visibleIDs: [String] {
         let config = ConfigStore()
         let order = config.stringArray("providerOrder").filter { ProviderRegistry.ids.contains($0) }
@@ -49,11 +44,9 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         // 否则用户关掉 Codex 后，之前的所有 Codex 用量和重置都会从日历里蒸发。
         return ids.filter { config.bool("providers.\($0).enabled", default: true) }
     }
-    private let prev = NSButton()
-    private let next = NSButton()
-    private var monthOffset = 0
+    private let prev = ThemeButton()
+    private let next = ThemeButton()
     private var calendar: Calendar
-    var currentSnapshotProvider: (() -> QuotaSnapshot?)?
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -62,8 +55,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         return f
     }()
 
-    init(providerID: String = "all") {
-        self.providerID = providerID
+    init(selectedDay: String = "") {
+        self.selectedDay = selectedDay
         var cal = Calendar(identifier: .gregorian)
         cal.firstWeekday = 2 // 周一开头
         self.calendar = cal
@@ -82,14 +75,20 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         window.center()
         super.init(window: window)
         window.delegate = self
-        window.contentMinSize = NSSize(width: 680, height: 506)
+        window.contentMinSize = NSSize(width: 796, height: 506)
         window.contentView = buildContent()
         window.setContentSize(Self.windowSize)
-        populateProviders()
         refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func windowWillClose(_ notification: Notification) {
+        usageRequest?.cancel()
+        usageRequest = nil
+        ratingPopover?.close()
+        onClose?()
+    }
 
     private func buildContent() -> NSView {
         let root = ThemedSurfaceView(frame: NSRect(origin: .zero, size: Self.windowSize))
@@ -98,61 +97,31 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         root.surfaceColor = Palette.paper
 
 
-        let masthead = panel(color: Palette.forest, border: false)
-        let monthCard = panel(color: Palette.calendar)
-        let calendarPaper = panel(color: Palette.calendar)
-        monthCard.addSubview(calendarPaper)
+        let masthead = panel(color: .clear, border: false)
+        let monthCard = panel(color: Theme.surface)
         let dayCard = panel(color: Theme.surface)
-        for item in [masthead, monthCard, dayCard] { root.addSubview(item) }
+        let tokenCard = panel(color: Theme.surface)
+        tokenCard.identifier = NSUserInterfaceItemIdentifier("token-card")
+        for item in [masthead, monthCard, dayCard, tokenCard] { root.addSubview(item) }
 
-        let mark = symbol("calendar", color: .white, size: 20)
+        let mark = symbol("calendar", color: Theme.accent, size: 18)
+        heading.themeFont = { Theme.headingFont(size: 20, weight: .semibold) }
         heading.font = Theme.headingFont(size: 20, weight: .semibold)
-        heading.textColor = .white
-        heading.toolTip = "右键选择历史视图"
-        root.menu = scopeMenu
-        masthead.menu = scopeMenu
-        heading.menu = scopeMenu
-        backButton.title = "返回整体"
-        backButton.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
-        backButton.imagePosition = .imageLeading
-        backButton.isBordered = false
-        backButton.contentTintColor = Theme.accent
-        backButton.font = .systemFont(ofSize: 12, weight: .medium)
-        backButton.keyEquivalent = "["
-        backButton.keyEquivalentModifierMask = .command
-        backButton.toolTip = "返回原来选中的日期（⌘[）"
-        backButton.bezelStyle = .rounded
-        backButton.target = self
-        backButton.action = #selector(returnToOverall)
-        backButton.setAccessibilityLabel("返回整体历史")
-        scopeButton.title = "整体历史"
-        scopeButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
-        scopeButton.imagePosition = .imageTrailing
-        scopeButton.isBordered = false
-        scopeButton.font = .systemFont(ofSize: 12, weight: .medium)
-        scopeButton.contentTintColor = .white
-        scopeButton.target = self
-        scopeButton.action = #selector(showScopeMenu)
-        scopeButton.setAccessibilityLabel("选择历史服务")
-        scopeButton.toolTip = "选择整体历史或单个服务"
-        scopeButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
-        let scope = row([mark, heading, scopeButton], spacing: 9)
+        heading.refreshTracking()
+        heading.textColor = Theme.text
+        let titleRow = row([mark, heading], spacing: 9)
         let statDivider = ThemedSurfaceView()
         statDivider.wantsLayer = true
-        statDivider.surfaceColor = NSColor.white.withAlphaComponent(0.18)
+        statDivider.surfaceColor = Theme.separator
         statDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
         statDivider.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let stats = row([stat("本月使用", activeCount), statDivider, stat("连续使用", streakCount)], spacing: 18)
-        let top = row([scope, NSView(), stats], spacing: 16)
-        embed(top, in: masthead, inset: 18, centered: true)
+        let stats = row([stat("近 35 天使用", activeCount), statDivider, stat("当前连续", streakCount)], spacing: 18)
+        let top = row([titleRow, NSView(), stats], spacing: 16)
+        embed(top, in: masthead, inset: 4, centered: true)
 
-        yearLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        yearLabel.textColor = Theme.secondary
-        monthLabel.font = .systemFont(ofSize: 22, weight: .bold)
         monthLabel.textColor = Theme.text
-        let dateHeading = column([yearLabel, monthLabel], spacing: 0)
-        for (button, icon, name, action) in [(prev, "chevron.left", "上个月", #selector(previousMonth)),
-                                              (next, "chevron.right", "下个月", #selector(nextMonth))] {
+        for (button, icon, name, action) in [(prev, "chevron.left", "前一天", #selector(previousDay)),
+                                              (next, "chevron.right", "后一天", #selector(nextDay))] {
             button.image = NSImage(systemSymbolName: icon, accessibilityDescription: name)
             button.imagePosition = .imageOnly
             button.bezelStyle = .rounded
@@ -162,7 +131,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             button.action = action
             button.widthAnchor.constraint(equalToConstant: 28).isActive = true
         }
-        let today = NSButton(title: "今天", target: self, action: #selector(goToToday))
+        let today = ThemeButton(title: "今天", target: self, action: #selector(goToToday))
         today.bezelStyle = .rounded
         today.font = .systemFont(ofSize: 12, weight: .medium)
         today.setAccessibilityLabel("回到今天")
@@ -170,21 +139,10 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
         }
         today.widthAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
-        let monthControls = row([prev, today, next], spacing: 4)
-        let monthNavigation = ThemedSurfaceView()
-        monthNavigation.wantsLayer = true
-        monthNavigation.layer?.cornerRadius = 10
-        monthNavigation.isNavigationSurface = true
-        monthNavigation.surfaceColor = .clear
-        monthControls.translatesAutoresizingMaskIntoConstraints = false
-        monthNavigation.addSubview(monthControls)
-        NSLayoutConstraint.activate([monthControls.topAnchor.constraint(equalTo: monthNavigation.topAnchor, constant: 3),
-            monthControls.bottomAnchor.constraint(equalTo: monthNavigation.bottomAnchor, constant: -3),
-            monthControls.leadingAnchor.constraint(equalTo: monthNavigation.leadingAnchor, constant: 4),
-            monthControls.trailingAnchor.constraint(equalTo: monthNavigation.trailingAnchor, constant: -4)])
-        let navigation = row([dateHeading, NSView(), monthNavigation], spacing: 4)
+        let dayControls = row([prev, today, next], spacing: 8)
+        let navigation = row([monthLabel, NSView(), legendInfo()], spacing: 4)
         let weekdays = row(["一","二","三","四","五","六","日"].map {
-            let day = label($0, size: 11, weight: .semibold, color: Theme.tertiary)
+            let day = label($0, size: 12, weight: .medium, color: Theme.secondary)
             day.alignment = .center
             return day
         }, spacing: 5)
@@ -193,58 +151,39 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         legendRow.orientation = .horizontal
         legendRow.alignment = .centerY
         buildLegend()
-        let rule = separator()
-        for part in [navigation, weekdays, calendarStack, rule, legendRow] {
+        for part in [navigation, weekdays, calendarStack, legendRow] {
             part.translatesAutoresizingMaskIntoConstraints = false
             monthCard.addSubview(part)
             part.leadingAnchor.constraint(equalTo: monthCard.leadingAnchor, constant: 18).isActive = true
             part.trailingAnchor.constraint(equalTo: monthCard.trailingAnchor, constant: -18).isActive = true
         }
         NSLayoutConstraint.activate([
-            calendarPaper.leadingAnchor.constraint(equalTo: monthCard.leadingAnchor),
-            calendarPaper.trailingAnchor.constraint(equalTo: monthCard.trailingAnchor),
-            calendarPaper.topAnchor.constraint(equalTo: weekdays.topAnchor, constant: -6),
-            calendarPaper.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor),
-            navigation.topAnchor.constraint(equalTo: monthCard.topAnchor, constant: 14),
-            weekdays.topAnchor.constraint(equalTo: navigation.bottomAnchor, constant: 10),
-            calendarStack.topAnchor.constraint(equalTo: weekdays.bottomAnchor, constant: 4),
-            rule.topAnchor.constraint(greaterThanOrEqualTo: calendarStack.bottomAnchor, constant: 10),
-            rule.bottomAnchor.constraint(equalTo: legendRow.topAnchor, constant: -8),
-            legendRow.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor, constant: -12)
+            navigation.topAnchor.constraint(equalTo: monthCard.topAnchor, constant: 18),
+            navigation.heightAnchor.constraint(equalToConstant: 28),
+            weekdays.topAnchor.constraint(equalTo: navigation.bottomAnchor, constant: 12),
+            calendarStack.topAnchor.constraint(equalTo: weekdays.bottomAnchor, constant: 9),
+            legendRow.topAnchor.constraint(equalTo: calendarStack.bottomAnchor, constant: 11),
+            legendRow.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor, constant: -15)
         ])
 
-        selectedDate.font = .systemFont(ofSize: 22, weight: .bold)
+        selectedDate.font = .monospacedDigitSystemFont(ofSize: 18, weight: .semibold)
         selectedDate.textColor = Theme.text
         weekdayLabel.font = .systemFont(ofSize: 12, weight: .medium)
         weekdayLabel.textColor = Theme.secondary
-        coverageLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        coverageLabel.textColor = Theme.text
-        usageLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        usageLabel.textColor = Theme.secondary
-        usageLabel.isHidden = true
-        usageBreakdownTitle.font = .systemFont(ofSize: 11, weight: .semibold)
-        usageBreakdownTitle.applyRole(Theme.secondary)
-        usageBreakdownLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        usageBreakdownLabel.applyRole(Theme.secondary)
-        usageBreakdownLabel.lineBreakMode = .byTruncatingTail
-        let dateLine = row([selectedDate, weekdayLabel, NSView()], spacing: 8)
-        let detailsHeader = row([coverageLabel, NSView(), backButton], spacing: 4)
-        let headings = column([dateLine, detailsHeader, usageLabel], spacing: 4)
-        headings.alignment = .width
-        headings.setContentHuggingPriority(.required, for: .vertical)
-        headings.setContentCompressionResistancePriority(.required, for: .vertical)
+        selectedDate.refreshTracking()
+        let headings = row([selectedDate, weekdayLabel, NSView(), dayControls], spacing: 9)
+        let headingsText = ["服务", "当日消耗", "剩余额度"].map { label($0, size: 12, weight: .medium, color: Theme.secondary) }
+        let columns = ledgerLine(headingsText[0], headingsText[1], headingsText[2])
+        columns.identifier = NSUserInterfaceItemIdentifier("ledger-header")
         let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
+        FormStyle.apply(to: scroll)
         detailRows.orientation = .vertical
         detailRows.alignment = .width
         detailRows.spacing = 0
         detailRows.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = detailRows
         let line = separator()
-        for child in [headings, line, scroll] {
+        for child in [headings, columns, line, scroll] {
             child.translatesAutoresizingMaskIntoConstraints = false
             dayCard.addSubview(child)
             child.leadingAnchor.constraint(equalTo: dayCard.leadingAnchor, constant: 18).isActive = true
@@ -252,66 +191,68 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         }
         NSLayoutConstraint.activate([
             headings.topAnchor.constraint(equalTo: dayCard.topAnchor, constant: 18),
-            line.topAnchor.constraint(equalTo: headings.bottomAnchor, constant: 12),
-            scroll.topAnchor.constraint(equalTo: line.bottomAnchor, constant: 4),
-            scroll.bottomAnchor.constraint(equalTo: dayCard.bottomAnchor, constant: -10),
+            headings.heightAnchor.constraint(equalToConstant: 28),
+            columns.topAnchor.constraint(equalTo: headings.bottomAnchor, constant: 12),
+            columns.heightAnchor.constraint(equalToConstant: 17),
+            line.topAnchor.constraint(equalTo: columns.bottomAnchor, constant: 6),
+            scroll.topAnchor.constraint(equalTo: line.bottomAnchor, constant: 3),
+            scroll.bottomAnchor.constraint(equalTo: dayCard.bottomAnchor, constant: -12),
             detailRows.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             detailRows.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             detailRows.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
         ])
-        let status = row([symbol("gauge.with.dots.needle.50percent", color: Theme.tertiary, size: 12), currentLabel], spacing: 6)
-        status.translatesAutoresizingMaskIntoConstraints = false
-        statusRow = status
-        currentLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        currentLabel.textColor = Theme.tertiary
-        currentLabel.lineBreakMode = .byTruncatingTail
-        root.addSubview(status)
-        cardBottom = monthCard.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
-        let calendarFirst = [monthCard.leadingAnchor.constraint(equalTo: masthead.leadingAnchor),
-            dayCard.leadingAnchor.constraint(equalTo: monthCard.trailingAnchor, constant: 10),
-            dayCard.trailingAnchor.constraint(equalTo: masthead.trailingAnchor)]
-        let detailFirst = [dayCard.leadingAnchor.constraint(equalTo: masthead.leadingAnchor),
-            monthCard.leadingAnchor.constraint(equalTo: dayCard.trailingAnchor, constant: 12),
-            monthCard.trailingAnchor.constraint(equalTo: masthead.trailingAnchor)]
-        let headerHeight = masthead.heightAnchor.constraint(equalToConstant: 72)
-        root.designLayout = { [weak self, weak masthead, weak monthCard, weak dayCard] design in
-            guard let self else { return }
-            NSLayoutConstraint.deactivate(calendarFirst + detailFirst)
-            NSLayoutConstraint.activate(design == .claude ? detailFirst : calendarFirst)
-            let original = design == .original
-            masthead?.surfaceColor = original ? Palette.forest : .clear
-            headerHeight.constant = design == .claude ? 66 : (original ? 72 : 60)
-            mark.isHidden = !original
-            self.heading.textColor = original ? .white : Theme.text
-            self.heading.font = Theme.headingFont(size: design == .claude ? 31 : 23, weight: .semibold)
-            // masthead 在玻璃/Claude 主题下是浅色透明底，白色 scope 文案会消失。
-            self.scopeButton.contentTintColor = original ? .white : Theme.accent
-            self.monthLabel.font = Theme.headingFont(size: design == .claude ? 23 : 28, weight: .bold)
-            self.selectedDate.font = Theme.headingFont(size: design == .claude ? 30 : 26, weight: .bold)
-            for number in [self.activeCount, self.streakCount] { number.textColor = original ? .white : Theme.text }
-            for panel in [monthCard, dayCard] {
-                panel?.surfaceBorderWidth = design == .claude ? 0 : 1
-                panel?.layer?.cornerRadius = design == .claude ? 0 : 14
-            }
-            dayCard?.surfaceColor = design == .claude ? .clear : Theme.surface
-            calendarPaper.isHidden = design != .glass
-            monthCard?.surfaceBorderWidth = original ? 1 : 0
-            monthCard?.surfaceColor = design == .glass ? .clear : (original ? Palette.calendar : Theme.sidebar)
-            for button in [self.prev, today, self.next] { button.isBordered = design != .glass }
+        let metrics = row(zip(Self.tokenNames, tokenFields).map {
+            column([label($0.0, size: 12, color: Theme.secondary), $0.1], spacing: 5)
+        }, spacing: 12)
+        metrics.distribution = .fillEqually
+        let summary = column([row([tokenTitle, tokenTotal, NSView(), tokenInfo], spacing: 10), metrics], spacing: 16)
+        summary.distribution = .fill
+        metrics.widthAnchor.constraint(equalTo: summary.widthAnchor).isActive = true
+        summary.alignment = .width
+        tokenInfo.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Keep the local trend and selected-day counters together, outside the service list.
+        let split = ThemedSurfaceView()
+        split.surfaceColor = Theme.separator
+        split.wantsLayer = true
+        for child in [trend, split, summary] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            tokenCard.addSubview(child)
         }
         NSLayoutConstraint.activate([
-            masthead.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+            tokenCard.leadingAnchor.constraint(equalTo: monthCard.leadingAnchor),
+            tokenCard.trailingAnchor.constraint(equalTo: dayCard.trailingAnchor),
+            tokenCard.heightAnchor.constraint(equalToConstant: 118),
+            tokenCard.topAnchor.constraint(equalTo: monthCard.bottomAnchor, constant: 16),
+            tokenCard.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
+            trend.leadingAnchor.constraint(equalTo: monthCard.leadingAnchor, constant: 18),
+            trend.trailingAnchor.constraint(equalTo: monthCard.trailingAnchor, constant: -18),
+            trend.heightAnchor.constraint(equalToConstant: 94),
+            trend.centerYAnchor.constraint(equalTo: tokenCard.centerYAnchor),
+            split.widthAnchor.constraint(equalToConstant: 1),
+            split.leadingAnchor.constraint(equalTo: monthCard.trailingAnchor, constant: 8),
+            split.topAnchor.constraint(equalTo: tokenCard.topAnchor, constant: 20),
+            split.bottomAnchor.constraint(equalTo: tokenCard.bottomAnchor, constant: -20),
+            summary.leadingAnchor.constraint(equalTo: dayCard.leadingAnchor, constant: 18),
+            summary.trailingAnchor.constraint(equalTo: dayCard.trailingAnchor, constant: -18),
+            summary.centerYAnchor.constraint(equalTo: tokenCard.centerYAnchor)
+        ])
+        let calendarFirst = [monthCard.leadingAnchor.constraint(equalTo: masthead.leadingAnchor),
+            dayCard.leadingAnchor.constraint(equalTo: monthCard.trailingAnchor, constant: 16),
+            dayCard.trailingAnchor.constraint(equalTo: masthead.trailingAnchor)]
+        NSLayoutConstraint.activate(calendarFirst)
+        root.designLayout = { [weak self] _ in
+            self?.heading.font = Theme.headingFont(size: 21, weight: .semibold)
+            self?.heading.refreshTracking()
+        }
+        NSLayoutConstraint.activate([
+            masthead.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
             masthead.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             masthead.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            headerHeight,
-            monthCard.topAnchor.constraint(equalTo: masthead.bottomAnchor, constant: 14),
-            monthCard.widthAnchor.constraint(equalTo: masthead.widthAnchor, multiplier: 0.48),
+            masthead.heightAnchor.constraint(equalToConstant: 54),
+            monthCard.topAnchor.constraint(equalTo: masthead.bottomAnchor, constant: 6),
+            monthCard.widthAnchor.constraint(equalTo: masthead.widthAnchor, multiplier: 0.44),
             dayCard.topAnchor.constraint(equalTo: monthCard.topAnchor),
-            dayCard.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor),
-            cardBottom,
-            status.leadingAnchor.constraint(equalTo: masthead.leadingAnchor, constant: 4),
-            status.trailingAnchor.constraint(lessThanOrEqualTo: masthead.trailingAnchor),
-            status.centerYAnchor.constraint(equalTo: root.bottomAnchor, constant: -20)
+            dayCard.bottomAnchor.constraint(equalTo: monthCard.bottomAnchor)
         ])
         return root
     }
@@ -364,9 +305,9 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func stat(_ title: String, _ value: NSTextField) -> NSView {
-        value.font = .monospacedDigitSystemFont(ofSize: 24, weight: .semibold)
-        value.textColor = .white
-        return column([label(title, size: 11, weight: .medium, color: Theme.historyCaption), row([value, label("天", size: 11, color: Theme.historyCaption)], spacing: 4)], spacing: 1)
+        value.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
+        value.textColor = Theme.text
+        return column([label(title, size: 11, weight: .medium, color: Theme.secondary), row([value, label("天", size: 11, color: Theme.secondary)], spacing: 4)], spacing: 1)
     }
 
     private func swatch(_ level: UsageLevel, size: CGFloat) -> NSView {
@@ -382,20 +323,23 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private func buildLegend() {
         legendRow.orientation = .horizontal
         legendRow.alignment = .centerY
-        legendRow.spacing = 10
+        legendRow.spacing = 7
         for level in UsageLevel.grades {
-            legendRow.addArrangedSubview(row([swatch(level, size: 9), label(level.title, size: 10, color: Theme.secondary)], spacing: 4))
+            legendRow.addArrangedSubview(row([swatch(level, size: 10), label(level.title, size: 11, color: Theme.secondary)], spacing: 4))
         }
-        legendRow.addArrangedSubview(row([swatch(.spent, size: 9), label("已使用", size: 10, color: Theme.secondary)], spacing: 4))
-        legendRow.addArrangedSubview(NSView())
-        let info = NSButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)!, target: self, action: #selector(explainRating(_:)))
+        legendRow.addArrangedSubview(row([swatch(.spent, size: 10), label("仅用量", size: 11, color: Theme.secondary)], spacing: 4))
+        legendRow.distribution = .equalSpacing
+    }
+
+    private func legendInfo() -> NSButton {
+        let info = ThemeButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)!, target: self, action: #selector(explainRating(_:)))
         info.isBordered = false
         info.contentTintColor = Theme.accent
         info.setAccessibilityLabel("分档说明")
         info.toolTip = "分档说明"
         info.widthAnchor.constraint(equalToConstant: 22).isActive = true
         info.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        legendRow.addArrangedSubview(info)
+        return info
     }
 
     @objc private func explainRating(_ sender: NSButton) {
@@ -418,7 +362,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         }
         content.addArrangedSubview(separator())
         content.addArrangedSubview(row([swatch(.spent, size: 12), label(UsageLevel.spent.title, size: 12), NSView()], spacing: 7))
-        let note = wrappingLabel("订阅按所选周期计算，积分和金额按当天首次余额折算。整体取可计算服务的平均值，包含零消耗。", size: 12, color: Theme.secondary, width: width - 36)
+        let note = wrappingLabel("空白表示没有可用样本。斜纹表示有消耗但无法折算。订阅取有消耗的最短周期，积分和金额按当天首次余额折算。整体为可折算服务的等权平均，含零消耗。", size: 12, color: Theme.secondary, width: width - 36)
         note.alignment = .left
         content.addArrangedSubview(note)
         for item in content.arrangedSubviews {
@@ -434,81 +378,23 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         popover.contentSize = size
         popover.appearance = sender.effectiveAppearance
         popover.behavior = .transient
-        popover.animates = false
+        popover.animates = !QuotaMotion.reducesMotion
         ratingPopover = popover
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
     }
 
-    private func populateProviders() {
-        let ids = ["all"] + visibleIDs
-        if !ids.contains(providerID) { providerID = "all" }
-        scopeMenu.removeAllItems()
-        for id in ids {
-            let title = id == "all" ? "整体历史" : ProviderStyles.style(for: id).shortName
-            let item = scopeMenu.addItem(withTitle: title, action: #selector(providerChanged(_:)), keyEquivalent: "")
-            item.representedObject = id
-            item.target = self
-            item.state = id == providerID ? .on : .off
-        }
-        backButton.isHidden = providerID == "all"
-        heading.stringValue = providerID == "all" ? "用量历史" : ProviderStyles.style(for: providerID).shortName + " 用量历史"
-        scopeButton.title = providerID == "all" ? "整体历史" : ProviderStyles.style(for: providerID).shortName
-        if mainScopeItem.menu != nil { mainScopeItem.submenu = scopeMenu.copy() as? NSMenu }
-    }
+    @objc private func previousDay() { moveDay(-1) }
+    @objc private func nextDay() { moveDay(1) }
 
-    func windowDidBecomeKey(_ notification: Notification) {
-        guard let menu = NSApp.mainMenu, mainScopeItem.menu == nil else { return }
-        mainScopeItem.title = scopeMenu.title
-        mainScopeItem.submenu = scopeMenu.copy() as? NSMenu
-        menu.addItem(mainScopeItem)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        showsZeroServices = false
-    }
-
-    func windowDidResignKey(_ notification: Notification) {
-        mainScopeItem.menu?.removeItem(mainScopeItem)
-    }
-
-    @objc private func showScopeMenu() {
-        scopeMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: scopeButton.bounds.height + 4), in: scopeButton)
-    }
-
-    @objc private func providerChanged(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        selectHistory(id)
-    }
-
-    @objc private func returnToOverall() { selectHistory("all") }
-
-    private func selectHistory(_ id: String) {
-        if providerID == "all", id != "all" { overallLocation = (monthOffset, selectedDay) }
-        if id == "all", let location = overallLocation {
-            monthOffset = location.month
-            selectedDay = location.day
-            overallLocation = nil
-        }
-        providerID = id
-        populateProviders()
-        refresh()
-    }
-
-    @objc private func previousMonth() {
-        guard prev.isEnabled else { return }
-        monthOffset -= 1
-        refresh()
+    private func moveDay(_ step: Int) {
+        guard let index = dayButtons.firstIndex(where: { $0.identifier?.rawValue == selectedDay }),
+              dayButtons.indices.contains(index + step) else { return }
+        showDay(dayButtons[index + step])
     }
 
     @objc private func goToToday() {
-        monthOffset = 0
-        selectedDay = Self.dateFormatter.string(from: Date())
-        refresh()
-    }
-
-    @objc private func nextMonth() {
-        monthOffset = min(0, monthOffset + 1)
-        refresh()
+        let today = Self.dateFormatter.string(from: Date())
+        if let cell = cellsByDay[today] { showDay(cell) } else { selectedDay = today; refresh() }
     }
 
     func refreshAppearance() {
@@ -520,64 +406,63 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
 
     func refreshForExternalSnapshot() {
         guard isWindowLoaded else { return }
-        populateProviders()
         refresh()
     }
 
     private func refresh() {
         let now = Date()
-        guard let monthDate = calendar.date(byAdding: .month, value: monthOffset, to: now) else { return }
-        monthLabel.stringValue = "\(calendar.component(.month, from: monthDate))月"
-        yearLabel.stringValue = "\(calendar.component(.year, from: monthDate)) 年"
-
-        let firstOfMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: monthDate))!
-        let range = calendar.range(of: .day, in: .month, for: monthDate) ?? 1..<2
         let oldest = calendar.date(byAdding: .day, value: 1 - HistoryStore.retentionDays, to: calendar.startOfDay(for: now))!
-        prev.isEnabled = oldest < firstOfMonth
-        next.isEnabled = monthOffset < 0
-        let ids = providerID == "all" ? visibleIDs : [providerID]
-        let entriesByProvider = Dictionary(ids.map { ($0, HistoryStore.shared.entries(provider: $0, now: now)) },
-                                           uniquingKeysWith: { first, _ in first })
+        func shortDate(_ day: Date) -> String {
+            "\(calendar.component(.month, from: day))月\(calendar.component(.day, from: day))日"
+        }
+        monthLabel.stringValue = shortDate(oldest) + " – " + shortDate(now)
+        monthLabel.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
+        monthLabel.refreshTracking()
+        monthLabel.toolTip = Self.dateFormatter.string(from: oldest) + " – " + Self.dateFormatter.string(from: now)
+        let entries = HistoryStore.shared.entries(now: now)
+        let entriesByProvider = Dictionary(grouping: entries, by: \.provider)
+        let enabled = visibleIDs
+        let ids = enabled + entriesByProvider.keys.filter { !enabled.contains($0) }.sorted()
         let activeDates = Set(entriesByProvider.values.flatMap { $0.filter(\.hasQuotaSpend).map(\.date) })
-        let prefix = Self.dateFormatter.string(from: firstOfMonth).prefix(7)
-        let activeDays = activeDates.filter { $0.hasPrefix(prefix) }.count
+        let activeDays = activeDates.count
         let streak = Self.currentStreak(activeDates: activeDates, now: now, calendar: calendar)
         activeCount.stringValue = String(activeDays)
         streakCount.stringValue = String(streak)
-        currentLabel.stringValue = currentQuotaText()
-        statusRow?.isHidden = currentLabel.stringValue.isEmpty
-        cardBottom.constant = currentLabel.stringValue.isEmpty ? -14 : -38
-        entriesForDay.removeAll(keepingCapacity: true)
+        entriesForDay = Dictionary(grouping: entries, by: \.date)
         cellsByDay.removeAll(keepingCapacity: true)
         let focusedDay = window?.firstResponder as? HistoryDayCell
 
 
-        let firstWeekday = calendar.component(.weekday, from: firstOfMonth)
+        let firstWeekday = calendar.component(.weekday, from: oldest)
         let leading = (firstWeekday - calendar.firstWeekday + 7) % 7
 
         var cells: [HistoryDayCell] = []
         for _ in 0..<leading {
             cells.append(HistoryDayCell(day: nil, level: .unrecorded, tooltip: nil))
         }
-        for day in range {
-            let date = calendar.date(byAdding: .day, value: day - 1, to: firstOfMonth)!
+        for offset in 0..<HistoryStore.retentionDays {
+            let date = calendar.date(byAdding: .day, value: offset, to: oldest)!
+            let day = calendar.component(.day, from: date)
             let key = Self.dateFormatter.string(from: date)
             var details: [String] = []
             for id in ids {
                 guard let entry = entriesByProvider[id]?.first(where: { $0.date == key }) else { continue }
-                entriesForDay[key, default: []].append(entry)
                 let values = Self.consumptionLines(entry)
-                if !values.isEmpty { details.append(ProviderStyles.style(for: id).shortName + " · " + values.joined(separator: " · ")) }
+                details.append(ProviderStyles.style(for: id).shortName + " · " + (values.isEmpty ? "用量未知" : values.joined(separator: " · ")))
             }
-            let dayRecords = entriesForDay[key] ?? []
+            let dayRecords = (entriesForDay[key] ?? []).sorted {
+                (ids.firstIndex(of: $0.provider) ?? ids.count) < (ids.firstIndex(of: $1.provider) ?? ids.count)
+            }
+            entriesForDay[key] = dayRecords
             let level = UsageLevel.forDay(dayRecords)
             let available = date >= oldest && date <= now
-            if let summary = consumptionSummary(dayRecords) { details.insert(summary, at: 0) }
+            let summary = consumptionSummary(dayRecords)
+            if let summary { details.insert(summary, at: 0) }
             let tip = key + "\n" + (details.isEmpty ? "当天没有用量记录" : details.joined(separator: "\n"))
             let cell = HistoryDayCell(day: day, level: level, tooltip: available ? tip : nil, isToday: calendar.isDateInToday(date))
             cell.identifier = NSUserInterfaceItemIdentifier(key)
             cellsByDay[key] = cell
-            let accessibleDay = [key, !available ? "不可选" : level.title, calendar.isDateInToday(date) ? "今天" : ""]
+            let accessibleDay = [key, !available ? "不可选" : summary ?? (level == .unrecorded ? "没有用量记录" : level.title), calendar.isDateInToday(date) ? "今天" : ""]
             cell.setAccessibilityLabel(accessibleDay.filter { !$0.isEmpty }.joined(separator: "，"))
             cell.setAccessibilityHelp(available ? "选择日期，查看当日明细" : nil)
             cell.isEnabled = available
@@ -600,111 +485,74 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         }
         if let initial = dayButtons.first(where: { $0.identifier?.rawValue == selectedDay }) ?? dayButtons.last {
             showDay(initial)
-        } else { detailRows.arrangedSubviews.forEach { $0.removeFromSuperview() }; selectedDate.stringValue = ""; weekdayLabel.stringValue = ""; coverageLabel.stringValue = "" }
+        } else { detailRows.arrangedSubviews.forEach { $0.removeFromSuperview() }; selectedDate.stringValue = ""; weekdayLabel.stringValue = "" }
         calendarStack.replaceDays(cells)
-        let revealKey = "\(monthOffset)|\(providerID)|\(selectedDay)"
-        if revealKey != lastCalendarRevealKey {
-            lastCalendarRevealKey = revealKey
-            QuotaMotion.reveal(calendarStack, duration: QuotaMotion.standard, offset: 0)
-        }
         if let key = focusedDay?.identifier, let button = dayButtons.first(where: { $0.identifier == key }) { window?.makeFirstResponder(button) }
     }
 
-    private var showsZeroServices = false
 
     private func loadLocalUsage(for days: [String]) {
         guard !days.isEmpty else { return }
-        localUsageGeneration += 1
-        let generation = localUsageGeneration
+        usageRequest?.cancel()
         let providers = localUsageProviders
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            // Build the Codex day index once, then read every visible day from it.
-            // Waiting on one completion per cell made the calendar appear empty while
-            // the serial scanner was still working through the month.
-            let summaries = days.map { day in
-                (day, LocalUsageStore.shared.summarySync(for: day, providers: providers))
-            }
-            DispatchQueue.main.async {
-                guard let self, self.localUsageGeneration == generation else { return }
-                for (day, summary) in summaries {
-                    self.cellsByDay[day]?.applyUsage(summary)
-                }
-            }
+        if providers != loadedProviders {
+            localDays.removeAll(keepingCapacity: true)
+            loadedProviders = providers
+        } else {
+            localDays = localDays.filter { cellsByDay[$0.key] != nil }
+        }
+        usageRequest = LocalUsageStore.shared.summaries(for: days, providers: providers) { [weak self] summaries in
+            guard let self else { return }
+            self.usageRequest = nil
+            let initial = self.localDays.isEmpty
+            self.localDays = summaries
+            for (day, summary) in summaries { self.cellsByDay[day]?.applyUsage(summary) }
+            self.updateUsage()
+            if initial { QuotaMotion.settle(self.trend); QuotaMotion.settle(self.tokenTotal) }
         }
     }
 
-    private func loadUsage(day: String) {
-        let requested = day
-        usageRequestGeneration += 1
-        let generation = usageRequestGeneration
-        usageLabel.stringValue = "正在读取本地 Token…"
-        usageLabel.textColor = Theme.tertiary
-        usageLabel.isHidden = false
-        usageBreakdownLabel.stringValue = "正在读取…"
-        usageBreakdownView?.isHidden = false
-        LocalUsageStore.shared.summary(for: day, providers: localUsageProviders) { [weak self] summary in
-            guard let self, self.selectedDay == requested, self.usageRequestGeneration == generation else { return }
-            guard !summary.isEmpty else {
-                self.usageLabel.isHidden = true
-                self.usageBreakdownView?.isHidden = true
-                self.usageBreakdownSeparator?.isHidden = true
-                return
-            }
-            var parts = ["Token " + LocalUsageStore.tokenText(summary.tokens)]
-            if let cost = summary.hasCost ? summary.costUSD : nil {
-                parts.append("成本 " + String(format: "$%.2f", cost))
-            }
-            if !summary.models.isEmpty {
-                parts.append(summary.models.sorted().prefix(2).joined(separator: " / "))
-            }
-            self.usageLabel.stringValue = parts.joined(separator: " · ")
-            self.usageLabel.textColor = Theme.secondary
-            let other = max(0, summary.tokens - summary.inputTokens - summary.outputTokens)
-            let breakdown = [
-                "输入 " + LocalUsageStore.tokenText(summary.inputTokens) + "（缓存 " + LocalUsageStore.tokenText(summary.cachedTokens) + "）",
-                "输出 " + LocalUsageStore.tokenText(summary.outputTokens)
-            ] + (other > 0 ? ["其他 " + LocalUsageStore.tokenText(other)] : [])
-            self.usageLabel.toolTip = breakdown.joined(separator: " · ")
-            self.usageLabel.isHidden = false
-            self.usageBreakdownLabel.stringValue = breakdown.joined(separator: "   ·   ")
-            // The breakdown lives under the day total; cached is a subset of input,
-            // not an additive fourth bucket. This avoids an apparent 2x total.
-            self.usageBreakdownSeparator?.isHidden = false
-            self.usageBreakdownView?.isHidden = false
+    private func updateUsage() {
+        let summary = localDays[selectedDay] ?? LocalUsageSummary()
+        let format = LocalUsageStore.tokenText
+        tokenTitle.stringValue = selectedDate.stringValue + " 用量"
+        tokenTotal.stringValue = summary.tokens > 0 ? format(summary.tokens) : "—"
+        var info = summary.models.sorted()
+        if summary.hasCost { info.insert("OpenCode 估算 " + CostStore.formatMoney(summary.costUSD), at: 0) }
+        tokenInfo.stringValue = localDays.isEmpty ? "正在读取…" : summary.isEmpty ? "当天没有本机用量记录" : info.joined(separator: "  ·  ")
+        tokenInfo.toolTip = tokenInfo.stringValue
+        let other = max(0, summary.tokens - summary.inputTokens - summary.outputTokens)
+        for (field, count) in zip(tokenFields, [summary.inputTokens, summary.cachedTokens, summary.outputTokens, other]) {
+            field.stringValue = summary.tokens > 0 ? format(count) : "—"
+            field.toolTip = summary.tokens > 0 ? count.formatted() : nil
         }
+        updateTrend()
     }
 
-    /// Adds the local-token breakdown to the detail list. The header already carries
-    /// the total; this block explains where it came from without adding numbers to
-    /// every calendar cell.
-    private func appendUsageBreakdown() {
-        let title = usageBreakdownTitle
-        let line = usageBreakdownLabel
-        let stack = column([title, line], spacing: 4)
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 2, bottom: 4, right: 2)
-        stack.isHidden = true
-        usageBreakdownView = stack
-        let rule = separator()
-        rule.isHidden = true
-        usageBreakdownSeparator = rule
-        detailRows.addArrangedSubview(rule)
-        detailRows.addArrangedSubview(stack)
+    private func updateTrend() {
+        guard let date = Self.dateFormatter.date(from: selectedDay) else { return }
+        trend.update((-6...0).compactMap { offset -> (String, Int?)? in
+            guard let d = calendar.date(byAdding: .day, value: offset, to: date) else { return nil }
+            let key = Self.dateFormatter.string(from: d)
+            let count = localDays[key]?.tokens ?? 0
+            return ("\(calendar.component(.month, from: d))/\(calendar.component(.day, from: d))", count > 0 ? count : nil)
+        }, loading: localDays.isEmpty)
     }
 
     @objc private func showDay(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, let date = Self.dateFormatter.date(from: key) else { return }
         let changed = !selectedDay.isEmpty && selectedDay != key
+        let forward = key > selectedDay
         selectedDay = key
+        prev.isEnabled = sender !== dayButtons.first
+        next.isEnabled = sender !== dayButtons.last
         selectedDate.stringValue = "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日"
         selectedDate.identifier = NSUserInterfaceItemIdentifier("selected-history-date")
         weekdayLabel.stringValue = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"][calendar.component(.weekday, from: date) - 1]
         detailRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let records = entriesForDay[key] ?? []
-        coverageLabel.stringValue = consumptionSummary(records) ?? ""
-        coverageLabel.isHidden = coverageLabel.stringValue.isEmpty
-        coverageLabel.superview?.isHidden = coverageLabel.isHidden && backButton.isHidden
-        let displayed = records.filter { !Self.consumptionLines($0).isEmpty }
-        if displayed.isEmpty {
+        updateUsage()
+        if records.isEmpty {
             let empty = column([symbol("calendar.badge.clock", color: Theme.secondary, size: 28),
                                 label("当天没有用量记录", size: 13, color: Theme.secondary)], spacing: 9)
             empty.alignment = .centerX
@@ -719,37 +567,30 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
                 empty.centerYAnchor.constraint(equalTo: placeholder.centerYAnchor)
             ])
         } else {
-            let zero = displayed.filter { $0.observedZero }
-            let folding = providerID == "all" && !zero.isEmpty
-            let visible = folding ? displayed.filter { !$0.observedZero } : displayed
-            for (index, entry) in visible.enumerated() {
+            for (index, entry) in records.enumerated() {
                 if index > 0 { detailRows.addArrangedSubview(separator()) }
-                detailRows.addArrangedSubview(serviceRow(entry))
-            }
-            if folding {
-                let opened = showsZeroServices
-                let button = ClosureButton(title: (opened ? "收起" : "展开") + "零消耗服务（" + String(zero.count) + "）") { [weak self, weak sender] in
-                    guard let self, let sender else { return }
-                    self.showsZeroServices.toggle()
-                    self.showDay(sender)
+                let line = serviceRow(entry)
+                detailRows.addArrangedSubview(line)
+                if let clip = detailRows.enclosingScrollView?.contentView {
+                    let height = line.heightAnchor.constraint(equalTo: clip.heightAnchor,
+                        multiplier: 1 / CGFloat(max(6, records.count)), constant: -1)
+                    height.priority = .defaultHigh
+                    height.isActive = true
                 }
-                button.isBordered = false
-                button.alignment = .left
-                button.contentTintColor = Theme.accent
-                button.font = .systemFont(ofSize: 12, weight: .medium)
-                button.heightAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
-                detailRows.addArrangedSubview(button)
-                if opened { zero.forEach { detailRows.addArrangedSubview(serviceRow($0)) } }
             }
         }
-        appendUsageBreakdown()
-        loadUsage(day: key)
         for item in detailRows.arrangedSubviews {
             item.widthAnchor.constraint(equalTo: detailRows.widthAnchor).isActive = true
         }
-        detailRows.enclosingScrollView?.contentView.scroll(to: .zero)
+        if changed { detailRows.enclosingScrollView?.contentView.scroll(to: .zero) }
         for day in dayButtons { day.selectedDate = day === sender }
-        if changed { QuotaMotion.reveal(detailRows, duration: QuotaMotion.feedback) }
+        if changed {
+            QuotaMotion.page(detailRows, forward: forward)
+            QuotaMotion.page(trend, forward: forward)
+            QuotaMotion.settle(tokenTotal)
+            QuotaMotion.settle(selectedDate)
+            QuotaMotion.pulse(sender)
+        }
     }
 
     private func separator() -> NSView {
@@ -760,47 +601,49 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         return line
     }
 
-    private func serviceRow(_ entry: UsageHistoryEntry) -> NSView {
-        let style = ProviderStyles.style(for: entry.provider)
-        let mark = ProviderMarkView(provider: entry.provider, size: 24)
-        let nameSize: CGFloat = Theme.design == .original ? 15 : 14
-        let name = label(style.shortName, size: nameSize, weight: .semibold)
-        name.font = Theme.providerFont(size: nameSize, weight: .semibold)
-        name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
-        name.textStroke = Theme.design == .original ? -2.5 : 0
-        let values = Self.consumptionLines(entry)
-        let primary = values.first ?? "无记录"
-        let secondary = values.dropFirst().joined(separator: " · ")
-        let figure = label(primary, size: 15, weight: .semibold, color: Theme.text)
-        figure.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
-        figure.alignment = .right
-        figure.lineBreakMode = .byTruncatingTail
-        figure.toolTip = primary
-        figure.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        let identity = column(secondary.isEmpty ? [name] : [name, label(secondary, size: 11, color: Theme.secondary)], spacing: 2)
-        identity.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let figures = column([figure], spacing: 2)
-        figures.alignment = .trailing
-        let line = row([mark, identity, NSView(), figures], spacing: 10)
-        line.edgeInsets = NSEdgeInsets(top: 8, left: 2, bottom: 8, right: 2)
-        line.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-        line.toolTip = ([style.shortName] + values).joined(separator: " · ")
-        if providerID == "all" {
-            line.addArrangedSubview(symbol("chevron.right", color: Theme.tertiary, size: 11))
-            let button = ClosureButton(title: "") { [weak self] in self?.selectHistory(entry.provider) }
-            button.setAccessibilityLabel("查看 " + style.shortName + " 的历史")
-            button.toolTip = line.toolTip
-            button.translatesAutoresizingMaskIntoConstraints = false
-            line.addSubview(button)
-            NSLayoutConstraint.activate([button.topAnchor.constraint(equalTo: line.topAnchor), button.bottomAnchor.constraint(equalTo: line.bottomAnchor), button.leadingAnchor.constraint(equalTo: line.leadingAnchor), button.trailingAnchor.constraint(equalTo: line.trailingAnchor)])
+    private func ledgerLine(_ service: NSView, _ spent: NSTextField, _ left: NSTextField) -> NSStackView {
+        let line = row([service, spent, left], spacing: 8)
+        line.distribution = .fill
+        service.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for field in [spent, left] {
+            field.alignment = .right
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            field.widthAnchor.constraint(equalTo: line.widthAnchor, multiplier: 0.31).isActive = true
         }
         return line
     }
 
-    private func currentQuotaText() -> String {
-        guard monthOffset == 0, let snapshot = currentSnapshotProvider?() else { return "" }
-        if providerID != "all", let p = snapshot.provider(withID: providerID) { return "\(p.name) · \(p.riskDescription)" + (p.cached == true ? "（缓存）" : "") }
-        return ""
+    private func serviceRow(_ entry: UsageHistoryEntry) -> NSView {
+        let style = ProviderStyles.style(for: entry.provider)
+        let name = label(style.shortName, size: 14, weight: .medium)
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let mark = ProviderMarkView(provider: entry.provider, size: 21)
+        let identity = row([mark, name, NSView()], spacing: 7)
+        let values = Self.consumptionLines(entry)
+        let primary = values.first ?? (entry.balance != nil ? "仅有余额" : "用量未知")
+        var remainder = "—"
+        if let value = entry.balance, let unit = entry.balanceUnit {
+            remainder = Self.displayConsumption(value, unit: unit)
+        } else if let value = entry.remainingPercent {
+            remainder = ((entry.windows?.count ?? 0) > 1 ? "最低 " : "") + Self.percentText(value)
+        }
+        let used = label(primary, size: 13, weight: entry.hasQuotaSpend ? .semibold : .regular,
+                         color: entry.hasQuotaSpend ? Theme.accent : Theme.secondary, monospaced: true)
+        let balance = label(remainder, size: 13, color: Theme.text, monospaced: true)
+        let line = ledgerLine(identity, used, balance)
+        line.identifier = NSUserInterfaceItemIdentifier("ledger-row")
+        line.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+        line.heightAnchor.constraint(lessThanOrEqualToConstant: 44).isActive = true
+        var detail = [style.shortName, "当日消耗 " + primary, "剩余 " + remainder] + values.dropFirst()
+        let resets = entry.windowResets?.values.reduce(0, +) ?? 0
+        if resets > 0 { detail.append("重置 \(resets) 次") }
+        if let stamp = entry.updatedAt, let time = ISO8601DateFormatter.flexible.date(from: stamp) {
+            detail.append("采样 " + time.formatted(date: .omitted, time: .shortened))
+        }
+        line.toolTip = detail.joined(separator: " · ")
+        used.setAccessibilityLabel(style.shortName + " 当日消耗")
+        balance.setAccessibilityLabel(style.shortName + " 剩余额度")
+        return line
     }
 
     static func percentText(_ value: Double) -> String {
@@ -820,19 +663,15 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         guard let average = UsageHistoryEntry.averageConsumption(records),
               average > 0 || !records.contains(where: \.hasQuotaSpend) else { return nil }
         let count = records.compactMap(\.consumptionPercent).count
-        let label = providerID == "all" ? "\(count) 家平均消耗 " : "消耗 "
+        let label = "\(count) 家平均消耗约 "
         return label + Self.percentText(average)
     }
 
     static func consumptionLines(_ entry: UsageHistoryEntry) -> [String] {
         let totals = entry.recordedDailyTotals
         let known = totals.filter { $0.key.hasPrefix("周期：") || ["积分", "额度"].contains($0.key) || Locale.commonISOCurrencyCodes.contains($0.key) }
-        let periodNames = known.keys.compactMap { key -> String? in
-            guard key.hasPrefix("周期：") else { return nil }
-            return String(key.dropFirst("周期：".count))
-        }
-        let chosenPeriod = periodNames.min(by: { UsageHistoryEntry.periodRank($0) < UsageHistoryEntry.periodRank($1) })
         var lines: [String] = []
+        let chosenPeriod = entry.smallestPeriodName
         if let chosenPeriod, let amount = known["周期：" + chosenPeriod] {
             if amount > 0 {
                 lines.append(displayConsumption(amount, unit: "周期：" + chosenPeriod))
@@ -897,10 +736,10 @@ enum UsageLevel {
         switch self {
         case .unrecorded: return ""
         case .spent: return "已使用"
-        case .none: return "未使用"
-        case .light: return "轻轻路过"
-        case .medium: return "持续输出"
-        case .dark: return "卷王模式"
+        case .none: return "零消耗"
+        case .light: return "<10%"
+        case .medium: return "10–<30%"
+        case .dark: return "≥30%"
         }
     }
 
@@ -947,10 +786,6 @@ private final class SpendHatch: NSView {
 private final class MonthGrid: NSView {
     private var days: [NSButton] = []
     override var isFlipped: Bool { true }
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: CGFloat(days.count / 7) * 34 - (days.isEmpty ? 0 : 5))
-    }
-
     func replaceDays(_ cells: [NSButton]) {
         days.forEach { $0.removeFromSuperview() }
         days = cells
@@ -958,25 +793,44 @@ private final class MonthGrid: NSView {
             cell.translatesAutoresizingMaskIntoConstraints = true
             addSubview(cell)
         }
-        invalidateIntrinsicContentSize()
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
         let width = max(0, (bounds.width - 30) / 7)
+        let rows = CGFloat(max(1, (days.count + 6) / 7))
+        let height = max(0, (bounds.height - (rows - 1) * 5) / rows)
         for (index, cell) in days.enumerated() {
-            cell.frame = NSRect(x: CGFloat(index % 7) * (width + 5), y: CGFloat(index / 7) * 34, width: width, height: 30)
+            cell.frame = NSRect(x: CGFloat(index % 7) * (width + 5), y: CGFloat(index / 7) * (height + 5), width: width, height: height)
         }
     }
 }
 
 private final class HistoryDayCell: NSButton {
     var onMove: ((Int) -> Void)?
-    var selectedDate = false { didSet { applyStyle(); setAccessibilitySelected(selectedDate) } }
+    var selectedDate = false {
+        didSet {
+            guard selectedDate != oldValue else { return }
+            applyStyle()
+            setAccessibilitySelected(selectedDate)
+        }
+    }
     private let number = ThemedLabel(labelWithString: "")
     private let todayMark = ThemedSurfaceView()
     private let level: UsageLevel
+    private var dayTracking: NSTrackingArea?
+    private var hovered = false
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let dayTracking { removeTrackingArea(dayTracking) }
+        guard isEnabled else { dayTracking = nil; return }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        dayTracking = area
+        addTrackingArea(area)
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true; applyStyle() }
+    override func mouseExited(with event: NSEvent) { hovered = false; applyStyle() }
     init(day: Int?, level: UsageLevel, tooltip: String?, isToday: Bool = false) {
         self.level = level
         super.init(frame: .zero)
@@ -991,6 +845,18 @@ private final class HistoryDayCell: NSButton {
         setAccessibilityElement(day != nil)
         isEnabled = day != nil
         if level == .spent { layer?.masksToBounds = true; SpendHatch.cover(self) }
+        // A second visual encoding when macOS requests differentiation without color.
+        if NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor,
+           let grade = UsageLevel.grades.firstIndex(of: level), grade > 0 {
+            let line = ThemedSurfaceView()
+            line.wantsLayer = true
+            line.surfaceColor = level == .dark ? Theme.dynamic(.white, Theme.hex(0x102921)) : Theme.text
+            line.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(line)
+            NSLayoutConstraint.activate([line.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+                line.centerXAnchor.constraint(equalTo: centerXAnchor), line.heightAnchor.constraint(equalToConstant: 2),
+                line.widthAnchor.constraint(equalToConstant: CGFloat(grade * 6))])
+        }
         if let day {
             number.stringValue = String(day)
             number.alignment = .center
@@ -1005,8 +871,8 @@ private final class HistoryDayCell: NSButton {
             todayMark.layer?.cornerRadius = 2
             todayMark.translatesAutoresizingMaskIntoConstraints = false
             addSubview(todayMark)
-            NSLayoutConstraint.activate([todayMark.centerXAnchor.constraint(equalTo: centerXAnchor),
-                todayMark.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            NSLayoutConstraint.activate([todayMark.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+                todayMark.topAnchor.constraint(equalTo: topAnchor, constant: 5),
                 todayMark.widthAnchor.constraint(equalToConstant: 4), todayMark.heightAnchor.constraint(equalToConstant: 4)])
         }
         applyStyle()
@@ -1038,14 +904,84 @@ private final class HistoryDayCell: NSButton {
         else { super.keyDown(with: event) }
     }
     private func applyStyle() {
-        layer?.cornerRadius = Theme.design == .claude ? 3 : (Theme.design == .glass ? 14 : 7)
+        layer?.cornerRadius = 7
         layer?.backgroundColor = level.fill.resolvedCGColor()
-        let outline: NSColor = selectedDate ? (level == .dark ? Palette.mint : Palette.selection) : Palette.line
+        let outline: NSColor = selectedDate ? Theme.text : hovered ? Theme.accent : Palette.line
         layer?.borderColor = outline.resolvedCGColor()
-        layer?.borderWidth = selectedDate ? 2.5 : (level == .none ? 0.7 : 0)
+        layer?.borderWidth = selectedDate ? 2.5 : hovered ? 1.5 : (level == .none ? 0.7 : 0)
         number.font = .monospacedDigitSystemFont(ofSize: 14, weight: selectedDate || (level != .unrecorded && level != .none) ? .semibold : .regular)
         let strongFillText = Theme.dynamic(.white, Theme.hex(0x102921))
         number.textColor = level == .dark ? strongFillText : Theme.text
         todayMark.surfaceColor = level == .dark ? strongFillText : Theme.accent
+    }
+}
+
+
+/// Trailing seven local days. A missing observation never represents zero usage.
+private final class TokenTrend: NSView {
+    private var samples: [(String, Int?)] = []
+    private var total = ""
+    private var renderedDesign: DesignTheme?
+
+    func update(_ days: [(String, Int?)], loading: Bool) {
+        let amounts = days.compactMap { $0.1 }
+        let nextTotal = loading ? "正在读取…" : amounts.isEmpty ? "无本机记录" : LocalUsageStore.tokenText(amounts.reduce(0, +))
+        guard nextTotal != total || renderedDesign != Theme.design || !samples.elementsEqual(days, by: ==) else { return }
+        samples = days
+        total = nextTotal
+        renderedDesign = Theme.design
+        let description = days.map { date, amount in date + " " + (amount.map { $0.formatted() } ?? "无记录") }.joined(separator: "，")
+        toolTip = "截至所选日期，按本机记录统计。短横线表示无记录。\n" + description
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("近七天本机 Token，" + total + "，" + description)
+        redrawChart()
+    }
+
+    override var isFlipped: Bool { true }
+    private let chart = CALayer()
+
+    override func layout() {
+        super.layout()
+        if chart.superlayer == nil {
+            wantsLayer = true
+            layer?.addSublayer(chart)
+        }
+        if chart.frame != bounds { redrawChart() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        redrawChart()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        redrawChart()
+    }
+
+    private func redrawChart() {
+        renderBitmap(in: chart, draw: paintChart)
+    }
+
+    private func paintChart() {
+        func text(_ string: String, x: CGFloat, y: CGFloat, align: CGFloat, strong: Bool = false) {
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: strong ? 13 : 11, weight: strong ? .semibold : .regular),
+                .foregroundColor: strong ? Theme.text : Theme.secondary]
+            let width = (string as NSString).size(withAttributes: attrs).width
+            (string as NSString).draw(at: NSPoint(x: (x - width * align).rounded(), y: y), withAttributes: attrs)
+        }
+        text("近 7 天本机 Token", x: 0, y: 0, align: 0, strong: true)
+        text(total, x: bounds.width, y: 0, align: 1, strong: true)
+        let peak = CGFloat(samples.compactMap { $0.1 }.max() ?? 1)
+        let slot = bounds.width / 7
+        for (index, sample) in samples.enumerated() {
+            let x = slot * (CGFloat(index) + 0.5)
+            let height = sample.1.map { max(3, CGFloat($0) / peak * 44) } ?? 1
+            let width = sample.1 == nil ? 9 : slot * 0.55
+            (sample.1 == nil ? Theme.tertiary : Theme.accent.withAlphaComponent(index == 6 ? 1 : 0.58)).setFill()
+            NSBezierPath(roundedRect: NSRect(x: x - width/2, y: 71 - height, width: width, height: height), xRadius: 3, yRadius: 3).fill()
+            text(sample.0, x: x, y: 77, align: 0.5)
+        }
     }
 }

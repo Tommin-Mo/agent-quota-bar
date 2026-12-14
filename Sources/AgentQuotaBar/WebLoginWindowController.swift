@@ -91,13 +91,13 @@ final class WebLoginWindowController: NSWindowController, WKNavigationDelegate, 
         separator.boxType = .separator
         separator.translatesAutoresizingMaskIntoConstraints = false
 
-        let openBrowser = NSButton(title: "用默认浏览器打开", target: self, action: #selector(openInBrowser))
+        let openBrowser = ThemeButton(title: "用默认浏览器打开", target: self, action: #selector(openInBrowser))
         openBrowser.bezelStyle = .inline
         openBrowser.isBordered = false
         openBrowser.font = .systemFont(ofSize: 10.5)
         openBrowser.contentTintColor = .secondaryLabelColor
 
-        let close = NSButton(title: "关闭", target: self, action: #selector(closeWindow))
+        let close = ThemeButton(title: "关闭", target: self, action: #selector(closeWindow))
         close.bezelStyle = .rounded
 
         let footerSpacer = NSView()
@@ -146,7 +146,8 @@ final class WebLoginWindowController: NSWindowController, WKNavigationDelegate, 
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
-        spinner.startAnimation(nil)
+        QuotaMotion.enter(window)
+        if !QuotaMotion.reducesMotion { spinner.startAnimation(nil) }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -247,6 +248,7 @@ final class WebLoginWindowController: NSWindowController, WKNavigationDelegate, 
         pollTimer?.invalidate()
         spinner.stopAnimation(nil)
         statusLabel.stringValue = "已获取凭证，正在验证…"
+        QuotaMotion.settle(statusLabel)
 
         let config = service.config
         switch kind {
