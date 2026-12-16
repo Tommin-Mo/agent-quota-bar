@@ -1229,16 +1229,26 @@ function openWorkbuddyEnvelope(envelope, key, framing) {
   ]);
 }
 
+function workBuddyStage(args) {
+  if (args.includes('--verify-stdin') || args.includes('--checkin')) return 'direct';
+  if (args.includes('--resume-workbuddy')) return 'resume';
+  return args.includes('--defer-workbuddy') ? 'defer' : 'direct';
+}
+
 function probeWorkBuddyKey() {
   const helper = path.join(__dirname, 'workbuddy-key');
   if (!fs.existsSync(helper)) return null;
   const electron = WB_ELECTRON_CANDIDATES.find((candidate) => fs.existsSync(candidate));
   if (!electron) return null;
+  // The app can run the small helper between Node lifetimes. Only yield here,
+  // after the original eligibility checks and before any provider request.
+  const stage = workBuddyStage(process.argv);
+  if (stage === 'defer') process.exit(75);
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   if (compactSampler) env.MallocSpaceEfficient = '1';
   let result;
   try {
-    result = spawnSync(electron, [helper], {
+    result = stage === 'resume' ? { stdout: fs.readFileSync(0, 'utf8') } : spawnSync(electron, [helper], {
       timeout: 15000,
       encoding: 'utf8',
       env,
@@ -2391,6 +2401,7 @@ if (require.main === module) main();
 // 导出内部实现，供离线测试直接调用；正常运行 collector 时行为不变。
 module.exports = {
   collectInOrder,
+  workBuddyStage,
   creditMetric,
   doubaoNumber,
   http,

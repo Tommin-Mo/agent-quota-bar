@@ -16,6 +16,7 @@ private func line(_ value: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat,
     style.lineBreakMode = .byTruncatingTail
     let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: style]
     let extent = (value as NSString).size(withAttributes: attributes)
+    if Theme.design == .ink && (extent.width > width + 0.1 || value.contains("…")) { print("ink-clip",value,"width",width,"needs",ceil(extent.width)) }
     (value as NSString).draw(in: NSRect(x:x, y:floor(y-extent.height/2), width:width, height:ceil(extent.height)+2),
                              withAttributes: attributes)
     return min(width, ceil(extent.width))
@@ -86,6 +87,8 @@ struct QuotaReset {
 struct QuotaReadout {
     let provider: ProviderStatus
     let windows: [QuotaMetric]
+    let inkPeriods: [InkPeriodLayout]
+    var inkHeight: CGFloat { inkPeriods.reduce(0) { $0 + $1.height } }
     let name: String
     let note: String
     let value: String
@@ -98,6 +101,7 @@ struct QuotaReadout {
         windows = p.primaryMetric?.kind == "credit" ? [] : p.metrics.filter { $0.kind == "percent" }.sorted {
             UsageHistoryEntry.periodRank($0.label) < UsageHistoryEntry.periodRank($1.label)
         }
+        inkPeriods = Theme.design == .ink ? windows.map { InkPeriodLayout($0.label) } : []
         if !p.isUsable { note = p.connection.title }
         else if p.cached == true { note = "缓存" }
         else if let status = p.serviceStatus, status != "ok" { note = status == "outage" ? "服务故障" : "服务降级" }
@@ -122,6 +126,43 @@ struct QuotaReadout {
         var result = windows
         result.insert(result.remove(at:i), at:0)
         return result
+    }
+}
+
+// A countdown shares its progress track's slot. No other row needs to move
+// when a single provider starts or stops reporting a reset.
+struct InkPeriodLayout {
+    static let trackWidth: CGFloat = 82
+    private static let labelWidth: CGFloat = 134
+    private static let font = NSFont.systemFont(ofSize:12)
+    private let wrappedHeight: CGFloat
+    let stacked: Bool
+
+    init(_ label: String) {
+        let attributes: [NSAttributedString.Key:Any] = [.font:Self.font]
+        let width = ceil((label as NSString).size(withAttributes:attributes).width)
+        stacked = width > 38
+        if width > Self.labelWidth {
+            let size = NSSize(width:Self.labelWidth,height:.greatestFiniteMagnitude)
+            wrappedHeight = ceil((label as NSString).boundingRect(with:size,options:.usesLineFragmentOrigin,attributes:attributes).height)
+        } else { wrappedHeight = 0 }
+    }
+
+    var height: CGFloat { stacked ? 38 + max(0,wrappedHeight-15) : 32 }
+    var textY: CGFloat { stacked ? 10 : 16 }
+    var clock: NSPoint { stacked ? NSPoint(x:219,y:height-11) : NSPoint(x:263,y:11) }
+    func bar(timed: Bool) -> NSPoint {
+        if stacked { return NSPoint(x:timed ? 360-Self.trackWidth : 222,y:height-11) }
+        return NSPoint(x:222,y:timed ? 24 : 16)
+    }
+
+    func draw(_ label: String, top: CGFloat) {
+        if wrappedHeight == 0 {
+            line(label,178,top+textY,Self.labelWidth,12,Theme.secondary)
+        } else {
+            let rect = NSRect(x:178,y:top+2,width:Self.labelWidth,height:wrappedHeight)
+            (label as NSString).draw(with:rect,options:.usesLineFragmentOrigin,attributes:[.font:Self.font,.foregroundColor:Theme.secondary])
+        }
     }
 }
 
@@ -161,6 +202,18 @@ final class QuotaTile: NSButton {
 
     // A disclosure only contains information missing from the original tile.
     private(set) var extraLines: [String] = []
+    private(set) var captions: [String] = []
+    private var captionWidth: CGFloat {
+        if design == .ink { return item.periodic ? 111 : 130 }
+        if design == .claude { return bounds.width-65 }
+        if design == .glass { return item.periodic ? 101 : 134 }
+        return item.periodic ? 94 : 130
+    }
+    private var titleY: CGFloat {
+        let center = design == .claude ? (item.periodic ? 30 : 25) : (bounds.height-overflowHeight)/2
+        return center - (captions.count == 2 ? 16 : 8)
+    }
+
     private var subscriptionRows: [(key:String, value:String)] = []
 
     // A shorter terracotta column can use space already required by its
@@ -185,11 +238,21 @@ final class QuotaTile: NSButton {
         let p = item.provider
         var lines: [String] = []
         subscriptionRows.removeAll(keepingCapacity:true)
+        captions.removeAll(keepingCapacity:true)
+        func fits(_ text: String) -> Bool {
+            !text.contains(where: \.isNewline) &&
+            ceil((text as NSString).size(withAttributes:[.font:Theme.metadataFont(size:11)]).width) <= captionWidth
+        }
         func subscription(_ key: String, _ value: String?, fallback: String? = nil) {
             guard let value, !value.isEmpty else { return }
             if design == .claude, item.periodic, clayHeight+24 <= frame.height,
                (value as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium)]).width <= frame.width-92 {
                 subscriptionRows.append((key,value))
+            } else if design == .ink && key == "套餐" &&
+                        (value as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:11,weight:.medium,width:.condensed)]).width > captionWidth {
+                append("套餐 · " + value)
+            } else if item.periodic {
+                captions.append(key == "到期" ? value+" 到期" : value)
             } else { append(fallback ?? value) }
         }
         func append(_ value: String?) {
@@ -221,6 +284,16 @@ final class QuotaTile: NSButton {
                 append(ProviderRowView.compactDetail(p.creditMetric?.detail ?? p.metrics.first { $0.kind == "text" }?.detail))
             }
             append(cost)
+            // Use the service subtitle for terms and short balance breakdowns.
+            // Reserve the full expiry date, even when the plan needs its own line.
+            if captions.count == 2 {
+                let pair = captions.joined(separator:"\u{2009}·\u{2009}")
+                if fits(pair) { captions = [pair] }
+            } else if captions.isEmpty, !item.periodic, item.note.isEmpty,
+                      lines.count == 1, let caption = lines.first, fits(caption) {
+                captions = [caption]
+                lines.removeAll()
+            }
         } else if p.status == "error" || p.status == "unconfigured" {
             append(p.status == "error" ? ProviderRowView.errorHint(for:p) : p.error ?? p.detail ?? "请先完成接入")
         }
@@ -234,7 +307,7 @@ final class QuotaTile: NSButton {
     private func updateHint() {
         let reminders = windows.indices.compactMap { i in resets[i].map { windows[i].label + " " + $0.full } }
         let terms = subscriptionRows.map { $0.key + " " + $0.value }
-        let summary = ([item.summary] + reminders + terms).joined(separator:" · ")
+        let summary = ([item.summary] + reminders + terms + captions).joined(separator:" · ")
         let canExpand = !extraLines.isEmpty
         setAccessibilityLabel(summary)
         // NSButton exposes AXPress even on a static reading.
@@ -286,9 +359,10 @@ final class QuotaTile: NSButton {
         else { line(String(item.name.prefix(1)),x,y,28,20,Theme.accent,.bold,.center) }
         let clay = design == .claude
         let stacked = !clay || item.periodic
-        let dy: CGFloat = !item.note.isEmpty && stacked ? 8 : 0
+        let dy: CGFloat = !captions.isEmpty ? y-titleY : !item.note.isEmpty && stacked ? 8 : 0
         let nameX = x+37
-        let width = limit-nameX-(extraLines.isEmpty ? 0 : 14)-(!stacked && !item.note.isEmpty ? (statusLink == nil ? 50 : 22) : 0)
+        let titleLimit = captions.isEmpty ? limit : statusLink.map { $0.frame.minX-frame.minX-($0.image == nil ? 3 : 0) } ?? limit
+        let width = titleLimit-nameX-(extraLines.isEmpty ? 0 : 14)-(!stacked && !item.note.isEmpty ? (statusLink == nil ? 50 : 22) : 0)
         let extent = line(item.name,nameX,y-dy,width,clay ? 16 : 14.5,Theme.text,.semibold,font:Theme.providerFont(size:clay ? 16 : 14.5,weight:.semibold))
         if !extraLines.isEmpty {
             let cx = nameX + extent + 10, cy = y-dy
@@ -303,15 +377,45 @@ final class QuotaTile: NSButton {
             Theme.accent.setStroke()
             path.stroke()
         }
+        if !captions.isEmpty {
+            for (i,text) in captions.enumerated() {
+                let offset: CGFloat = captions.count == 1 ? 19 : CGFloat(i+1)*16
+                let font = Theme.metadataFont(size:11)
+                let wide = (text as NSString).size(withAttributes:[.font:font]).width > captionWidth
+                line(text,nameX,titleY+offset,captionWidth,11,Theme.secondary,.medium,
+                     font:wide ? .systemFont(ofSize:11,weight:.medium,width:.condensed) : font)
+            }
+        }
         if !item.note.isEmpty && statusLink == nil {
             let tone = design == .glass || item.provider.cached == true ? Theme.secondary : Theme.warning
-            if !stacked {
+            if !captions.isEmpty {
+                let left = nameX+extent+(extraLines.isEmpty ? 5 : 19)
+                line(item.note,left,titleY,max(0,limit-left),11,tone)
+            } else if !stacked {
                 let left = nameX+extent+(extraLines.isEmpty ? 5 : 19)
                 line(item.note,left,y,max(0,limit-left),11,tone)
             } else {
                 line(item.note,nameX,y+12,width,11,tone)
             }
         }
+    }
+
+    fileprivate func positionStatus(_ link: NSButton) {
+        let start: CGFloat = design == .glass ? 48 : 57
+        let font = Theme.providerFont(size:design == .claude ? 16 : 14.5,weight:.semibold)
+        let span = ceil((item.name as NSString).size(withAttributes:[.font:font]).width)
+        let left = start + span + (extraLines.isEmpty ? 5 : 19)
+        let right = start + captionWidth + 2
+        let compact = right-left < 39
+        if compact {
+            link.title = ""
+            link.image = NSImage(systemSymbolName:"exclamationmark.triangle",accessibilityDescription:nil)
+            link.imagePosition = .imageOnly
+        } else {
+            link.title = item.note == "服务故障" ? "故障 ↗" : "降级 ↗"
+        }
+        let w: CGFloat = compact ? 20 : 39
+        link.frame = NSRect(x:frame.minX+min(left,right-w),y:frame.minY+titleY-11,width:w,height:22)
     }
 
     private func amount(_ m: QuotaMetric) -> String {
@@ -344,23 +448,21 @@ final class QuotaTile: NSButton {
     fileprivate var overflowHeight: CGFloat { design == .ink || design == .claude ? 0 : CGFloat(max(0,windows.count-3))*24 }
 
     // Draw the clock and duration without a view or timer per period.
-    private func countdown(_ index: Int, centerX: CGFloat, y: CGFloat, clock: Bool = true) {
+    private func countdown(_ index: Int, centerX: CGFloat, y: CGFloat) {
         guard let reset = resets[index] else { return }
         let font = NSFont.systemFont(ofSize:11,weight:.medium)
         let span = ceil((reset.short as NSString).size(withAttributes:[.font:font]).width)
-        let left = floor(centerX - (span + (clock ? 14 : 0))/2)
-        if clock {
-            let x = left + 5
-            let icon = NSBezierPath(ovalIn:NSRect(x:x-4.5,y:y-4.5,width:9,height:9))
-            icon.move(to:NSPoint(x:x,y:y-2.5))
-            icon.line(to:NSPoint(x:x,y:y))
-            icon.line(to:NSPoint(x:x+2,y:y+1))
-            icon.lineWidth = 1
-            icon.lineCapStyle = .round
-            (item.provider.cached == true ? Theme.secondary : Theme.accent).setStroke()
-            icon.stroke()
-        }
-        line(reset.short,left+(clock ? 14 : 0),y,span+2,11,Theme.secondary,.medium)
+        let left = floor(centerX - (span + 14)/2)
+        let x = left + 5
+        let icon = NSBezierPath(ovalIn:NSRect(x:x-4.5,y:y-4.5,width:9,height:9))
+        icon.move(to:NSPoint(x:x,y:y-2.5))
+        icon.line(to:NSPoint(x:x,y:y))
+        icon.line(to:NSPoint(x:x+2,y:y+1))
+        icon.lineWidth = 1
+        icon.lineCapStyle = .round
+        (item.provider.cached == true ? Theme.secondary : Theme.accent).setStroke()
+        icon.stroke()
+        line(reset.short,left+14,y,span+2,11,Theme.secondary,.medium)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -369,17 +471,13 @@ final class QuotaTile: NSButton {
         let mid = bounds.midY
         if !item.periodic {
             let clay = design == .claude
-            mark(x,clay ? 25 : mid,limit:clay ? bounds.width-6 : design == .ink ? 160 : 187)
+            mark(x,clay ? 25 : mid,limit:clay ? bounds.width-6 : 187)
             let color = item.provider.cached == true ? Theme.secondary : QuotaStyle.creditColor(for:item.provider) ?? Theme.text
-            if design == .ink {
-                let code = item.provider.creditMetric?.currency ?? ""
-                line(code.isEmpty ? item.unit : code == "CNY" ? "人民币" : code,154,mid,65,12,Theme.secondary)
-            }
-            let unit = design == .ink ? "" : item.unit
+            let unit = item.unit
             let size: CGFloat = item.value.count > 9 ? 14 : clay ? 19 : 17
             let unitWidth: CGFloat = unit.isEmpty ? 0 : 31
             let right = bounds.width-x
-            let start: CGFloat = clay ? 57 : design == .ink ? 225 : 190
+            let start: CGFloat = clay ? 57 : 190
             let y = clay ? 59 : mid
             let span = line(item.value,start,y,(clay ? bounds.width-6 : right)-start-unitWidth,size,color,.semibold,clay ? .left : .right)
             line(unit,clay ? start+span+5 : right-unitWidth+5,y+1,28,11,Theme.secondary)
@@ -387,7 +485,7 @@ final class QuotaTile: NSButton {
         }
         let extra = overflowHeight
         let center = mid-extra/2
-        mark(x,design == .claude ? 30 : center,limit:design == .claude ? bounds.width-6 : 149)
+        mark(x,design == .claude ? 30 : center,limit:design == .claude ? bounds.width-6 : design == .ink ? 173 : 149)
         switch design {
         case .original:
             if windows.count == 1 {
@@ -412,18 +510,15 @@ final class QuotaTile: NSButton {
                 countdown(i,centerX:cx+width/2,y:valueY+32)
             }
         case .ink:
-            let hasTimes = (superview as? QuotaOverview)?.showsResetColumn == true
-            for (i,m) in windows.enumerated() {
-                let y = center+(CGFloat(i)-CGFloat(windows.count-1)/2)*28
-                line(m.label,154,y,61,12,Theme.secondary)
-                if hasTimes {
-                    countdown(i,centerX:250,y:y,clock:false)
-                    line(amount(m),296,y-4,64,15,tone(m),.semibold,.right)
-                    track(m,308,y+8,52)
-                } else {
-                    track(m,217,y,81)
-                    line(amount(m),300,y,60,15,tone(m),.semibold,.right)
-                }
+            var top = center - item.inkHeight/2
+            for (i,row) in item.inkPeriods.enumerated() {
+                let m = windows[i]
+                row.draw(m.label,top:top)
+                line(amount(m),310,top+row.textY,50,15,tone(m),.semibold,.right)
+                countdown(i,centerX:row.clock.x,y:top+row.clock.y)
+                let bar = row.bar(timed:resets[i] != nil)
+                track(m,bar.x,top+bar.y,InkPeriodLayout.trackWidth)
+                top += row.height
             }
         case .glass:
             let m = windows[0]
@@ -522,15 +617,6 @@ final class QuotaOverview: NSView {
     let design = Theme.design
     let dark = Theme.isDark()
     private var groupViews: [NSView] = []
-    fileprivate private(set) var showsResetColumn = false
-
-    private func updateLedgerColumn() {
-        guard design == .ink else { return }
-        let show = tiles.contains { $0.resets.contains { $0 != nil } }
-        guard show != showsResetColumn else { return }
-        showsResetColumn = show
-        for view in subviews where view is QuotaTile || view is QuotaDecoration { view.needsDisplay = true }
-    }
     private let checkin = NSButton()
     private var refresh: NSButton!
     private let timestamp = QuotaStamp()
@@ -555,7 +641,6 @@ final class QuotaOverview: NSView {
             tile.replaceReading(next)
             configure(tile)
         }
-        if !changes.isEmpty { updateLedgerColumn() }
         return true
     }
 
@@ -626,7 +711,7 @@ final class QuotaOverview: NSView {
                 let extras = section[index..<last].map { max(0,$0.windows.count-3) }.max() ?? 0
                 let base: CGFloat
                 if periodic {
-                    if ink { base = max(58,CGFloat(rows[index].windows.count)*28+16) }
+                    if ink { base = max(58,rows[index].inkHeight+12) }
                     else if clay {
                         let periods = rows[index..<last].map { $0.windows.count }.max() ?? 1
                         base = 148 + CGFloat(periods-1)*24
@@ -681,16 +766,12 @@ final class QuotaOverview: NSView {
             }
         }
         for (band,heading,columns) in bands {
-            decorate(band) { [weak self,design] r in
+            decorate(band) { [design] r in
                 if design == .original || ink { paint(r,Theme.accent.withAlphaComponent(0.065)) }
                 if clay { paint(NSRect(x:98,y:r.midY,width:262,height:1),Theme.separator) }
                 if ink {
                     line("服务",20,r.midY,100,12,Theme.secondary,.semibold)
-                    line("周期/单位",154,r.midY,61,11.5,Theme.secondary,.semibold)
-                    if self?.showsResetColumn == true {
-                        line("重置倒计时",217,r.midY,66,12,Theme.secondary,.semibold,.center)
-                    }
-                    line("剩余",306,r.midY,54,12,Theme.secondary,.semibold,.right)
+                    line("剩余额度",260,r.midY,100,12,Theme.secondary,.semibold,.right)
                 } else {
                     line(heading,20,r.midY,110,12,Theme.secondary,.semibold)
                     for (i,label) in columns.enumerated() {
@@ -707,7 +788,6 @@ final class QuotaOverview: NSView {
             addSubview(tile)
             configure(tile)
         }
-        updateLedgerColumn()
         let tools = ThemedSurfaceView(frame:NSRect(x:226,y:11,width:140,height:40))
         if glass {
             tools.wantsLayer = true
@@ -770,7 +850,9 @@ final class QuotaOverview: NSView {
                 link.font = .systemFont(ofSize:11)
                 link.contentTintColor = Theme.warning
                 link.alignment = .left
-                if design == .claude {
+                if !tile.captions.isEmpty {
+                    tile.positionStatus(link)
+                } else if design == .claude {
                     link.frame = tile.item.periodic
                         ? NSRect(x:tile.frame.minX+56,y:tile.frame.minY+31,width:68,height:22)
                         : NSRect(x:tile.frame.maxX-27,y:tile.frame.minY+14,width:20,height:22)
@@ -778,7 +860,7 @@ final class QuotaOverview: NSView {
                     link.frame = NSRect(x:56,y:tile.frame.midY+1-tile.overflowHeight/2,width:68,height:22)
                 }
                 link.toolTip = p.serviceStatusDescription
-                link.setAccessibilityLabel("查看 " + tile.item.name + " 官方服务状态")
+                link.setAccessibilityLabel(tile.item.note + "，查看 " + tile.item.name + " 官方服务状态")
                 tile.statusLink = link
                 addSubview(link)
             }

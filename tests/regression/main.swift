@@ -1813,10 +1813,35 @@ do {
                 check(first.action == nil && first.accessibilityLabel()?.contains("2 小时后重置") == true,
                       key+" single reset stays on the face")
                 let complete = mixed
+                if design == .ink {
+                    let layout = first.item.inkPeriods
+                    check(layout.count == 3 && layout.allSatisfy { !$0.stacked && $0.bar(timed:false).y == $0.textY &&
+                          $0.bar(timed:false).x == $0.bar(timed:true).x && $0.clock.y < $0.bar(timed:true).y },
+                          key+" no countdown leaves a centered track on the same scale")
+                    mixed[0] = provider("opencode",[window("5 小时",100),window("本周",100),window("本月",33)])
+                    panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                    check(tiles()[0] === first && first.resets.allSatisfy { $0 == nil } &&
+                          current.map(\.frame) == positions && first.toolTip?.contains("重置") != true,
+                          key+" last countdown disappears without rebuilding or moving the ledger")
+                    mixed[0] = provider("opencode",[window("5 小时",100),reset("本周",67,"仅限当前账号"),month],
+                                        ["serviceStatus":"degraded","plan":"trial"])
+                    panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                    let title = ceil(("OpenCode" as NSString).size(withAttributes:[.font:Theme.providerFont(size:14.5,weight:.semibold)]).width)
+                    let link = views(panel.view).compactMap { $0 as? NSButton }.first {
+                        $0.accessibilityLabel()?.contains("查看 OpenCode 官方服务状态") == true
+                    }
+                    check(first.action != nil && first.captions == ["Trial"] && (link?.frame.minX ?? 0) >= 57+title+14,
+                          key+" status and disclosure both leave room for OpenCode")
+                    mixed = complete
+                }
                 mixed[0] = provider("opencode",[reset("5 小时",73,"30 分钟后重置"),window("本周",100),month])
                 panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
                 check(first.action == nil && first.extraLines.isEmpty,key+" no duplicate countdown disclosure")
                 mixed[0] = provider("opencode",[reset("5 小时",73,"30 分钟后重置"),window("本周",100),month],["plan":"trial"])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(first.action == nil && first.captions == ["Trial"] && first.frame == positions[0],
+                      key+" plan alone fits the existing multi-period heading")
+                mixed[0] = provider("opencode",[reset("5 小时",73,"30 分钟后重置"),reset("本周",100,"仅限工作区"),month],["plan":"trial"])
                 panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
                 check(first.action != nil && first.isAccessibilityElement() && first.accessibilityRole() == .button,key+" new information enables disclosure")
                 panel.availableHeight = panel.preferredContentSize.height
@@ -1825,8 +1850,8 @@ do {
                       extra()?.frame.minY == first.frame.maxY && (extra()?.frame.maxY ?? 0) <= current[design == .claude ? 2 : 1].frame.minY &&
                       !views(panel.view).contains { $0 is ProviderRowView }, key+" original header survives inline expansion")
                 let text = extra().map { views($0).compactMap { ($0 as? NSTextField)?.stringValue }.joined() } ?? ""
-                check(text == "Trial" && !text.contains("重置"),
-                      key+" only missing plan below the service")
+                check(text == "本周 · 仅限工作区",
+                      key+" genuine supplement omits the inline plan and reset")
                 check(views(panel.view).contains { $0 is NSScrollView },key+" constrained inline expansion scrolls")
                 if let action = first.action { _ = first.sendAction(action,to:first.target) }
                 check(extra() == nil && current.map(\.frame) == positions && !panel.closeDetails(),key+" second press collapses")
@@ -1837,31 +1862,46 @@ do {
                       key+" refresh removes obsolete details and restores layout")
                 panel.availableHeight = 720
                 mixed = complete
-                mixed[1] = provider("codex",[window("本周",49)],["plan":"pro","subscriptionUntil":"2027-01-09T00:00:00Z"])
+                mixed[1] = provider("codex",[reset("本周",46,"5 天 19 小时后重置")],["serviceStatus":"degraded","plan":"pro","subscriptionUntil":"2027-01-09T00:00:00Z"])
                 mixed[4] = provider("doubao",[credit("100").merging(["detail":"套餐 80 · 赠送 20"]) { _,new in new }])
                 panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
                 let weekly = tiles()[1]
                 let wallet = tiles()[4]
                 let weeklyFrame = weekly.frame
-                check(wallet.action != nil && tiles()[0].action == nil,
-                      key+" mixed rows offer only genuine additions")
+                check(wallet.action == nil && tiles()[0].action == nil,
+                      key+" mixed rows keep short captions on their face")
                 panel.showDetails("codex")
-                let originalDetails = extra()
-                if design == .claude {
-                    check(weekly.action == nil && extra() == nil && weekly.frame == weeklyFrame &&
-                          weekly.accessibilityLabel()?.contains("Pro 200") == true &&
-                          weekly.accessibilityLabel()?.contains("到期") == true,
-                          key+" spare rows show plan and expiry without opening or stretching either column")
-                } else {
-                    check(weekly.frame == weeklyFrame && !weekly.isHidden && extra()?.frame.minY == weeklyFrame.maxY &&
-                          weekly.extraLines.contains { $0.contains("到期") },key+" weekly row keeps its plan and original track")
+                let status = views(panel.view).compactMap { $0 as? NSButton }.first {
+                    $0.accessibilityLabel()?.contains("查看 Codex 官方服务状态") == true
                 }
+                check(status?.action != nil && weeklyFrame.contains(status?.frame ?? .zero) &&
+                      (design == .claude || weekly.captions.count == 1),key+" short subscription shares a line and status remains actionable")
+                check(weekly.action == nil && weekly.extraLines.isEmpty && extra() == nil &&
+                      !weekly.accessibilityPerformPress() && weekly.frame == weeklyFrame && !weekly.isHidden &&
+                      weekly.accessibilityLabel()?.contains("Pro 200") == true &&
+                      weekly.accessibilityLabel()?.contains("1/9") == true &&
+                      weekly.accessibilityLabel()?.contains("到期") == true && weekly.resets[0]?.short == "5d 19h",
+                      key+" subscription and reset are visible without a disclosure")
                 mixed[1].sampledAt = "2026-12-13T00:02:00Z"
                 panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
-                check(extra() === originalDetails && weekly.frame == weeklyFrame,key+" sampling never replaces the open content")
+                check(extra() == nil && weekly.frame == weeklyFrame,key+" resampling never opens a supplement")
                 panel.showDetails("doubao")
-                check(wallet.extraLines == ["套餐 80 · 赠送 20"] && extra()?.frame.minY == wallet.frame.maxY &&
-                      weekly.frame == weeklyFrame && !wallet.isHidden,key+" switch to wallet shows only breakdown")
+                check(wallet.captions == ["套餐 80 · 赠送 20"] && extra() == nil && weekly.frame == weeklyFrame &&
+                      !wallet.isHidden && wallet.reorder != nil,key+" short balance breakdown stays visible without disclosure")
+                mixed[1] = provider("codex",[window("本周",49)],["plan":"self_serve_business_prolite","subscriptionUntil":"2027-12-31T00:00:00Z"])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(weekly.action == nil && weekly.frame == weeklyFrame &&
+                      weekly.accessibilityLabel()?.contains("Business Premium") == true &&
+                      weekly.accessibilityLabel()?.contains("12/31") == true, key+" long plan keeps the expiry and original row height")
+                mixed[1] = provider("codex",[window("本周",49)],["plan":"unknown","subscriptionUntil":"invalid"])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(weekly.captions.isEmpty && weekly.action == nil && weekly.toolTip?.contains("到期") == false,
+                      key+" invalid subscription removes the previous caption")
+                mixed[4] = provider("doubao",[credit("100").merging(["detail":String(repeating:"较长的额度说明",count:5)]) { _,new in new }])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                panel.showDetails("doubao")
+                check(wallet.captions.isEmpty && wallet.extraLines.count == 1 && extra()?.frame.minY == wallet.frame.maxY,
+                      key+" a long breakdown still opens below the wallet")
                 _ = panel.closeDetails()
                 mixed[0] = provider("opencode",[reset("本周",100,"  "),reset("本月",33,"33%")])
                 panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
@@ -1873,11 +1913,22 @@ do {
                 check((extra()?.frame.height ?? 0) > 40 && tiles()[0].extraLines.count == 1,
                       key+" long qualifier wraps instead of clipping")
                 _ = panel.closeDetails()
+                if design == .ink {
+                    let long = "本周 Claude Sonnet 4.6 Extended"
+                    mixed[0] = provider("opencode",[window("本周 Sonnet",82),reset(long,51,"6 天 21 小时后重置")])
+                    panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                    let tile = tiles()[0]
+                    let rows = tile.item.inkPeriods
+                    check(rows.count == 2 && rows.allSatisfy(\.stacked) && rows[1].height > rows[0].height &&
+                          tile.frame.height >= tile.item.inkHeight && tile.frame.maxY <= tiles()[1].frame.minY &&
+                          tile.accessibilityLabel()?.contains(long) == true && tile.extraLines.isEmpty,
+                          key+" long model labels wrap inside their own period without covering the next row")
+                }
                 panel.setPanelVisible(false)
                 check(tiles().isEmpty && extra() == nil,key+" inline details close cleanly")
             }
             var detailed = sample
-            for i in detailed.indices { detailed[i] = provider(sample[i].id, [window("本周",71)], ["plan":"trial"]) }
+            for i in detailed.indices { detailed[i] = provider(sample[i].id, [window("本周",71).merging(["detail":"仅限工作区"]) { _,new in new }], ["plan":"trial"]) }
             panel.update(snapshot:snap(detailed),error:nil,isRefreshing:false)
             let group = tiles()
             if design == .claude {
@@ -1976,6 +2027,41 @@ do {
     panel.compact.onRefresh = nil
     NSApp.appearance = oldAppearance
     Theme.design = oldTheme
+}
+
+// Use a tiny local fixture as the producer. The consumer may start only after exit.
+do {
+    func reply(_ executable: String, _ args: [String], within: Double = 2) throws -> String {
+        let producer = Process()
+        producer.executableURL = URL(fileURLWithPath: executable)
+        producer.arguments = args
+        let input = QuotaService.completedOutput(of: producer, deadline: .now() + within)
+        guard !producer.isRunning else { return "still running" }
+        let consumer = Process()
+        consumer.executableURL = URL(fileURLWithPath: "/bin/cat")
+        consumer.standardInput = input
+        let output = Pipe()
+        consumer.standardOutput = output
+        try consumer.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        consumer.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+    let success = try reply("/usr/bin/printf", ["fixture"])
+    check(success == "fixture", "short response survives producer exit")
+    let partial = try reply("/bin/sh", ["-c", "printf partial; exit 1"])
+    check(partial.isEmpty, "failed producer discards partial reply")
+    let missing = try reply("/nonexistent/aqb-producer", [])
+    check(missing.isEmpty, "missing producer returns EOF")
+    let started = DispatchTime.now()
+    let timeout = try reply("/bin/sleep", ["5"], within: 0.1)
+    check(timeout.isEmpty && DispatchTime.now() < started + 2, "timeout reaps producer and returns EOF promptly")
+    let oversized = try reply("/bin/dd", ["if=/dev/zero", "bs=1048576", "count=1"], within: 0.2)
+    check(oversized.isEmpty, "blocked producer cannot pass a truncated reply")
+    let expired = try reply("/usr/bin/printf", ["unexpected"], within: -1)
+    check(expired.isEmpty, "expired deadline skips producer")
+} catch {
+    check(false, "sequential process pipeline")
 }
 
 exit(failures == 0 ? 0 : 1)

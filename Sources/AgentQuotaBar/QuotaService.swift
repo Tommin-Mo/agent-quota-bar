@@ -124,7 +124,7 @@ final class QuotaService {
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            let result = Result { try Self.runCollector(configPath: configPath, only: onlyIDs, skipDoubao: separateReader) }
+            let result = Result { try Self.runCollector(configPath: configPath, only: onlyIDs, skipDoubao: separateReader, stageHelper: true) }
             DispatchQueue.main.async {
                 self.isRefreshing = false
                 self.fullRefreshInFlight = false
@@ -297,8 +297,7 @@ final class QuotaService {
         try runCollector(configPath: configPath, only: only)
     }
 
-    private static func runCollector(configPath: String, only: [String]? = nil, candidate: [String: Any]? = nil, skipDoubao: Bool = false) throws -> QuotaSnapshot {
-        let process = Process()
+    private static func runCollector(configPath: String, only: [String]? = nil, candidate: [String: Any]? = nil, skipDoubao: Bool = false, stageHelper: Bool = false) throws -> QuotaSnapshot {
         let script = try findCollectorScript()
         var arguments = [script]
         if skipDoubao { arguments.append("--skip-doubao") }
@@ -306,16 +305,12 @@ final class QuotaService {
             arguments.append("--only=\(only.joined(separator: ","))")
         }
 
-        let input = Pipe()
         let candidateData = try candidate.map { try JSONSerialization.data(withJSONObject: $0) }
         if candidateData != nil {
             arguments.append("--verify-stdin")
-            process.standardInput = input
         }
 
         let node = try findNode()
-        process.executableURL = URL(fileURLWithPath: node)
-        process.arguments = arguments
 
         var environment = makeEnvironment(configPath: configPath)
         // Scope the allocation policy to the bundled sampler. Custom scripts,
@@ -328,33 +323,57 @@ final class QuotaService {
         // 把 node 所在目录放到 PATH 最前，collector 里若有子进程也能找到同一套 Node。
         let nodeDirectory = URL(fileURLWithPath: node).deletingLastPathComponent().path
         environment["PATH"] = nodeDirectory + ":" + (environment["PATH"] ?? "")
-        process.environment = environment
+        let deadline = DispatchTime.now() + (only == ["doubao"] ? 160 : 100)
+        let staged = stageHelper && candidate == nil && environment["AGENT_QUOTA_COLLECTOR"] == nil
+            && script == Bundle.main.resourceURL?.appendingPathComponent("collector.js").path
+            && (only?.contains("workbuddy") ?? true)
 
-        let outPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = FileHandle.nullDevice
+        func collect(_ flags: [String], stdin: FileHandle? = nil) throws -> (Process, Data) {
+            guard DispatchTime.now() < deadline else { throw QuotaError.failed("采集超时") }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: node)
+            process.arguments = arguments + flags
+            let input = Pipe()
+            if candidateData != nil { process.standardInput = input }
+            if let stdin { process.standardInput = stdin }
+            process.environment = environment
 
-        do {
-            try process.run()
-        } catch {
-            nodePathLock.withLock { cachedNodePath = nil }
-            throw QuotaError.failed("无法启动 collector：\(error.localizedDescription)")
-        }
+            let outPipe = Pipe()
+            process.standardOutput = outPipe
+            process.standardError = FileHandle.nullDevice
 
-        if let candidateData {
-            DispatchQueue.global(qos: .utility).async {
-                try? input.fileHandleForWriting.write(contentsOf: candidateData)
-                try? input.fileHandleForWriting.close()
+            do {
+                try process.run()
+            } catch {
+                nodePathLock.withLock { cachedNodePath = nil }
+                throw QuotaError.failed("无法启动 collector：\(error.localizedDescription)")
             }
-        }
-        let watchdog = DispatchWorkItem { [weak process] in
-            if let process, process.isRunning { process.terminate() }
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + (only == ["doubao"] ? 160 : 100), execute: watchdog)
 
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        watchdog.cancel()
+            if let candidateData {
+                DispatchQueue.global(qos: .utility).async {
+                    try? input.fileHandleForWriting.write(contentsOf: candidateData)
+                    try? input.fileHandleForWriting.close()
+                }
+            }
+            let watchdog = DispatchWorkItem { [weak process] in
+                if let process, process.isRunning { process.terminate() }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: deadline, execute: watchdog)
+
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            watchdog.cancel()
+
+            return (process, outData)
+        }
+
+        // 75 is emitted only by the bundled collector before any provider request.
+        // Reap Node before starting Electron, then resume once with the same deadline.
+        var (process, outData) = try collect(staged ? ["--defer-workbuddy"] : [])
+        if staged, process.terminationReason == .exit, process.terminationStatus == 75, outData.isEmpty {
+            let input = workBuddyInput(script: script, environment: environment, deadline: deadline)
+            (process, outData) = try collect(["--resume-workbuddy"], stdin: input)
+        }
 
         log("collector exit=\(process.terminationStatus) bytes=\(outData.count)")
         do {
@@ -363,6 +382,40 @@ final class QuotaService {
             log("collector JSON decode failed")
         }
         throw QuotaError.failed("采集结果无法读取（退出码 \(process.terminationStatus)）")
+    }
+
+    private static func workBuddyInput(script: String, environment: [String: String], deadline: DispatchTime) -> FileHandle {
+        let helper = URL(fileURLWithPath: script).deletingLastPathComponent().appendingPathComponent("workbuddy-key")
+        let roots = ["", environment["HOME"] ?? NSHomeDirectory()]
+        let paths = roots.map { $0 + "/Applications/WorkBuddy.app/Contents/MacOS/Electron" }
+        guard let path = paths.first(where: { FileManager.default.fileExists(atPath: $0) }) else { return .nullDevice }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = [helper.path]
+        var env = environment
+        env.removeValue(forKey: "AQB_SAMPLER_ALLOCATOR")
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+        process.environment = env
+        return completedOutput(of: process, deadline: min(deadline, .now() + 15))
+    }
+
+    // Only for a bounded, single short reply. Keep the bytes in an anonymous
+    // pipe, never in app memory, arguments, environment, logs or a temporary file.
+    static func completedOutput(of process: Process, deadline: DispatchTime) -> FileHandle {
+        guard DispatchTime.now() < deadline else { return .nullDevice }
+        let pipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return .nullDevice }
+        let timeout = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: deadline, execute: timeout)
+        process.waitUntilExit()
+        timeout.cancel()
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else { return .nullDevice }
+        return pipe.fileHandleForReading
     }
 
     private static func runCheckinProcess(configPath: String) throws -> CheckinReport {

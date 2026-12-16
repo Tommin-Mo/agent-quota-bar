@@ -148,7 +148,22 @@ test('collector preserves disabled rows and filters before scheduling the helper
     return snapshot.providers.map(item => item.id);
   };
   assert.deepEqual(run(), ids);
+  assert.deepEqual(run('--defer-workbuddy'), ids);
+  assert.deepEqual(run('--defer-workbuddy', '--only=codex'), ['codex']);
   assert.deepEqual(run('--only=workbuddy,doubao,codex', '--skip-doubao'), ['codex', 'workbuddy']);
   assert.deepEqual(run('--only=codex,codex,invalid'), ['codex']);
   assert.deepEqual(run('--only=invalid'), []);
+});
+
+test('only app sampling can request a single WorkBuddy handoff', () => {
+  const { workBuddyStage } = require('../collector/collector.js');
+  assert.equal(workBuddyStage([]), 'direct');
+  assert.equal(workBuddyStage(['--defer-workbuddy']), 'defer');
+  assert.equal(workBuddyStage(['--resume-workbuddy']), 'resume');
+  assert.equal(workBuddyStage(['--defer-workbuddy', '--resume-workbuddy']), 'resume');
+  for (const other of ['--verify-stdin', '--checkin']) {
+    for (const flag of ['--defer-workbuddy', '--resume-workbuddy']) {
+      assert.equal(workBuddyStage([other, flag]), 'direct');
+    }
+  }
 });
