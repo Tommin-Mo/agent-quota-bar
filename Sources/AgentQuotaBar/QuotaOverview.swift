@@ -100,7 +100,7 @@ struct QuotaReadout {
 final class QuotaTile: NSButton {
     let item: QuotaReadout
     let windows: [QuotaMetric]
-    private let columns: [String]
+    let usesSharedHeader: Bool
     private let design = Theme.design
     private let logo: NSImage?
     private let logoSize: CGFloat
@@ -108,9 +108,9 @@ final class QuotaTile: NSButton {
     var reorder: ((NSPoint, Bool) -> Void)?
     var targeted = false { didSet { needsDisplay = true } }
 
-    init(item: QuotaReadout, frame: NSRect, columns: [String]) {
+    init(item: QuotaReadout, frame: NSRect, usesSharedHeader: Bool) {
         self.item = item
-        self.columns = columns
+        self.usesSharedHeader = usesSharedHeader
         windows = item.ordered(for: Theme.design)
         logoSize = item.provider.id == "opencode" ? 34 : 28
         let tint = design == .glass || design == .claude ? Theme.text : Theme.accent
@@ -214,20 +214,27 @@ final class QuotaTile: NSButton {
             line(unit,clay ? start+span+5 : right-unitWidth+5,y+1,28,11,Theme.secondary)
             return
         }
-        let extra: CGFloat = windows.count > 3 && design != .ink && columns.isEmpty ? 18 : 0
+        let extra: CGFloat = windows.count > 3 && design != .ink ? 18 : 0
         let center = mid-extra/2
         mark(x,design == .claude ? 30 : center,limit:design == .claude ? bounds.width-6 : 149)
         switch design {
         case .original:
-            let count = columns.isEmpty ? min(3,windows.count) : columns.count
-            let width = 222 / CGFloat(count)
-            for i in 0..<count {
+            if windows.count == 1 {
+                let m = windows[0]
+                let left: CGFloat = 156
+                let width = bounds.width - left - 18
+                line(m.label,left,center-6,width-68,13,Theme.secondary,.medium)
+                line(amount(m),left+width-68,center-6,68,17,tone(m),.semibold,.right)
+                track(m,left,center+13,width)
+                break
+            }
+            let visible = windows.prefix(3)
+            let width = 222 / CGFloat(visible.count)
+            for (i,m) in visible.enumerated() {
                 let cx = 148 + CGFloat(i)*width
-                let metric = columns.isEmpty ? windows[i] : windows.first { $0.label == columns[i] }
-                guard let m = metric else { line("—",cx,center,width,14,Theme.secondary,.regular,.center); continue }
-                if columns.isEmpty { line(m.label,cx,center-20,width,11,Theme.secondary,.regular,.center) }
-                line(amount(m),cx,center+(columns.isEmpty ? 0 : -6),width,17,tone(m),.semibold,.center)
-                track(m,cx+8,center+(columns.isEmpty ? 17 : 13),width-16)
+                if !usesSharedHeader { line(m.label,cx,center-20,width,11,Theme.secondary,.regular,.center) }
+                line(amount(m),cx,center+(usesSharedHeader ? -6 : 0),width,17,tone(m),.semibold,.center)
+                track(m,cx+8,center+(usesSharedHeader ? 13 : 17),width-16)
             }
         case .ink:
             for (i,m) in windows.enumerated() {
@@ -317,7 +324,7 @@ final class QuotaOverview: NSView {
         let ink = design == .ink
         var y: CGFloat = clay ? 66 : 62
         let inset: CGFloat = glass ? 9 : 0
-        var plans: [(QuotaReadout, NSRect, [String])] = []
+        var plans: [(QuotaReadout, NSRect, Bool)] = []
         let rows = providers.map(QuotaReadout.init)
         var index = 0
         // Group adjacent services only, keeping the user's drag order.
@@ -326,10 +333,12 @@ final class QuotaOverview: NSView {
             let end = rows[index...].firstIndex { $0.periodic != periodic } ?? rows.count
             let section = rows[index..<end]
             var columns: [String] = []
+            // A section header is meaningful only when every row has the same periods in order.
             if design == .original && periodic {
-                let labels = Set(section.flatMap { $0.windows.map(\.label) })
-                if labels.count <= 3 && section.allSatisfy({ Set($0.windows.map(\.label)).count == $0.windows.count }) {
-                    columns = labels.sorted { (UsageHistoryEntry.periodRank($0),$0) < (UsageHistoryEntry.periodRank($1),$1) }
+                let labels = rows[index].windows.map(\.label)
+                if (2...3).contains(labels.count), Set(labels).count == labels.count,
+                   section.dropFirst().allSatisfy({ $0.windows.map(\.label) == labels }) {
+                    columns = labels
                 }
             }
             if glass && index > 0 { y += 10 }
@@ -351,7 +360,7 @@ final class QuotaOverview: NSView {
                 } else { base = clay ? 92 : ink ? 53 : glass ? 50 : 52 }
                 let w: CGFloat = last-index == 2 ? 190 : 380-inset*2
                 for i in index..<last {
-                    plans.append((rows[i],NSRect(x:inset+CGFloat(i-index)*w,y:y,width:w,height:base),columns))
+                    plans.append((rows[i],NSRect(x:inset+CGFloat(i-index)*w,y:y,width:w,height:base),!columns.isEmpty))
                 }
                 if last-index == 2 { rules.append(NSRect(x:190,y:y+12,width:1,height:base-24)) }
                 index = last
@@ -366,8 +375,8 @@ final class QuotaOverview: NSView {
         let total = y + (ink ? 75 : clay ? 60 : 45)
         guard total <= height, !rows.isEmpty else { return nil }
         setFrameSize(NSSize(width:380,height:total))
-        for (item,r,columns) in plans {
-            let tile = QuotaTile(item:item, frame:r, columns:columns)
+        for (item,r,usesSharedHeader) in plans {
+            let tile = QuotaTile(item:item, frame:r, usesSharedHeader:usesSharedHeader)
             tile.target = self
             tile.action = #selector(inspect(_:))
             tile.reorder = { [weak self] point, commit in self?.drag(item.provider.id,to:point,commit:commit) }

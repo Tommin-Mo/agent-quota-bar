@@ -1767,6 +1767,40 @@ do {
             check(tiles().isEmpty && !views(panel.view).contains { $0 is ProviderRowView },key+" closes cleanly")
         }
     }
+    Theme.design = .original
+    for mode in [NSAppearance.Name.aqua, .darkAqua] {
+        NSApp.appearance = NSAppearance(named:mode)
+        host.appearance = NSApp.appearance
+        panel.update(snapshot:data,error:nil,isRefreshing:false)
+        check(tiles().prefix(2).allSatisfy(\.usesSharedHeader), "matching three-period services share labels " + mode.rawValue)
+        var mixed = sample
+        mixed[1] = provider("codex",[window("本周",75)],["serviceStatus":"degraded"])
+        panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+        host.setContentSize(panel.preferredContentSize)
+        panel.view.layoutSubtreeIfNeeded()
+        let rows = tiles()
+        check(rows.prefix(2).allSatisfy { !$0.usesSharedHeader } && rows.first?.windows.count == 3,
+              "mixed periods label each service independently " + mode.rawValue)
+        if let weekly = rows.first(where: { $0.item.provider.id == "codex" }) {
+            check(weekly.windows.count == 1 && weekly.item.summary.contains("本周 75%") &&
+                  weekly.item.note == "服务降级", "weekly quota preserves its value and incident " + mode.rawValue)
+            // Inspect the tile before compositing. The fill is opaque and the track is translucent.
+            let bitmap = weekly.bitmapImageRepForCachingDisplay(in:weekly.bounds)!
+            weekly.cacheDisplay(in:weekly.bounds,to:bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / weekly.bounds.width
+            let trackY = Int((weekly.bounds.midY + 13) * scale)
+            let alpha = (156..<362).map { x in
+                bitmap.colorAt(x:Int(CGFloat(x)*scale),y:trackY)?.alphaComponent ?? 0
+            }
+            check(alpha.filter { $0 > 0.05 }.count >= 204 &&
+                  (153...156).contains(alpha.filter { $0 > 0.9 }.count),
+                  "weekly quota fills 75% of one 206 pt track " + mode.rawValue)
+        } else { check(false,"weekly quota missing") }
+        mixed[1] = provider("codex",[window("5 小时",55),window("本周",75)])
+        panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+        check(tiles().prefix(2).allSatisfy { !$0.usesSharedHeader } && tiles().dropFirst().first?.windows.count == 2,
+              "two periods leave no third placeholder " + mode.rawValue)
+    }
     let extreme = provider("codex",[window("本月",0),window("本周",0.4),window("5 小时",99.9),["label":"每日","kind":"percent"]])
     let readout = QuotaReadout(extreme)
     check(readout.ordered(for:.glass).first?.remainingPercent == 0 && readout.ordered(for:.claude).first?.remainingPercent == 0 &&
