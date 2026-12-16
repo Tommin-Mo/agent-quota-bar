@@ -86,6 +86,174 @@ enum QuotaMotion {
         play(slide, on: layer, key: key)
     }
 
+    // Short, staggered arrivals for changed readings only. The underlying
+    // strings (including VoiceOver) already contain the final values.
+    static func reading(_ view: NSView, index: Int) {
+        let key = "aqb.reading"
+        guard let layer = target(view, key: key) else { return }
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.fromValue = view.isFlipped ? 4 : -4
+        slide.toValue = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.60
+        fade.toValue = layer.opacity
+        let delay = Double(min(2, index)) * 0.05
+        let group = CAAnimationGroup()
+        for track in [slide, fade] {
+            track.beginTime = delay
+            track.duration = standard
+            track.fillMode = .backwards
+            track.timingFunction = enterEase
+        }
+        group.animations = [slide, fade]
+        group.duration = standard + slide.beginTime
+        play(group, on: layer, key: key)
+    }
+
+    // One temporary marker per container. Keep controls, hit areas and the
+    // selected state at their final positions even during rapid navigation.
+    static func glide(from source: NSView, to destination: NSView, in host: NSView, calendar: Bool) {
+        let key = "aqb.selection"
+        let old = host.layer?.sublayers?.first { $0.name == key }
+        let current = old?.presentation()?.position
+        old?.removeFromSuperlayer()
+        guard source !== destination, source.isDescendant(of: host), destination.isDescendant(of: host),
+              !source.bounds.isEmpty, !destination.bounds.isEmpty,
+              let parent = target(host, key: key) else { return }
+        func rect(_ view: NSView) -> NSRect {
+            let r = view.convert(view.bounds, to: host)
+            if calendar { return r }
+            return NSRect(x: r.midX - 18, y: host.isFlipped ? r.maxY - 3 : r.minY + 1, width: 36, height: 2)
+        }
+        let a = rect(source), b = rect(destination)
+        var start = current ?? CGPoint(x: a.midX, y: a.midY)
+        let end = CGPoint(x: b.midX, y: b.midY)
+        // Don't sweep across unrelated dates on a week wrap or distant jump.
+        if calendar && (abs(start.x - end.x) > b.width + 10 || abs(start.y - end.y) > b.height + 10) {
+            start = end
+        }
+        let marker = CALayer()
+        marker.name = key
+        marker.frame = b
+        marker.zPosition = 1
+        marker.cornerRadius = calendar ? 7 : 1
+        if calendar {
+            marker.borderColor = Theme.text.resolvedCGColor()
+            marker.borderWidth = 2.5
+            // Hand the outline to the real cell only once the marker arrives.
+            source.layer?.removeAnimation(forKey: key)
+            if let cell = destination.layer {
+                let outline = CAKeyframeAnimation(keyPath: "borderWidth")
+                outline.values = [0, 0, cell.borderWidth]
+                outline.keyTimes = [0, 0.65, 1]
+                outline.duration = layout
+                play(outline, on: cell, key: key)
+            }
+        } else {
+            marker.backgroundColor = Theme.accent.resolvedCGColor()
+        }
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = start
+        move.toValue = end
+        move.timingFunction = enterEase
+        let stretch = CAKeyframeAnimation(keyPath: calendar ? "transform.scale" : "transform.scale.x")
+        stretch.values = calendar ? [0.86, 1.04, 1] : [0.6, 1.65, 1]
+        transient(marker, on: parent, tracks: [move, stretch], duration: layout)
+    }
+
+    // Feedback is painted inside the control. Never scale text, the field
+    // editor or the tracking area, even when the user interrupts the gesture.
+    static func accent(_ view: NSView, thumb: NSRect? = nil, invalid: Bool = false) {
+        let key = "aqb.accent"
+        view.layer?.sublayers?.first { $0.name == key }?.removeFromSuperlayer()
+        guard !view.bounds.isEmpty, let parent = target(view, key: key) else { return }
+        let mark = CALayer()
+        mark.name = key
+        mark.zPosition = 1
+        let color = (invalid ? Theme.danger : Theme.accent).resolvedCGColor()
+        if let thumb {
+            mark.frame = thumb.insetBy(dx: 2, dy: 2)
+            mark.cornerRadius = mark.bounds.height / 2
+            mark.borderWidth = 3
+            mark.borderColor = color
+        } else {
+            let r = view.bounds
+            mark.frame = NSRect(x: r.minX + 8, y: view.isFlipped ? r.maxY - 3 : r.minY + 1,
+                                width: max(0, r.width - 16), height: 2)
+            mark.cornerRadius = 1
+            mark.backgroundColor = color
+        }
+        let stretch = CAKeyframeAnimation(keyPath: thumb == nil ? "transform.scale.x" : "transform.scale")
+        stretch.values = thumb == nil ? [0.15, 1, 1] : [0.78, 1.12, 1]
+        transient(mark, on: parent, tracks: [stretch], duration: invalid ? 0.4 : standard)
+    }
+
+    // A local highlight follows the press. No pointer polling or idle shimmer.
+    static func sheen(_ view: NSView, at point: NSPoint, rect: NSRect? = nil, color: NSColor = Theme.accent) {
+        let key = "aqb.sheen"
+        view.layer?.sublayers?.first { $0.name == key }?.removeFromSuperlayer()
+        let area = (rect ?? view.bounds).insetBy(dx: 1, dy: 1)
+        guard !area.isEmpty, let parent = target(view, key: key) else { return }
+        let light = CAGradientLayer()
+        light.name = key
+        light.frame = area
+        light.zPosition = 1
+        light.cornerRadius = FormStyle.radius
+        light.type = .radial
+        light.colors = [color.withAlphaComponent(0.19).resolvedCGColor(), color.withAlphaComponent(0).resolvedCGColor()]
+        let x = (point.x - area.minX) / area.width
+        light.startPoint = CGPoint(x: x, y: (point.y - area.minY) / area.height)
+        light.endPoint = CGPoint(x: x + 0.6, y: light.startPoint.y + 1)
+        let spread = CABasicAnimation(keyPath: "endPoint")
+        spread.fromValue = CGPoint(x: x + 0.08, y: light.startPoint.y + 0.15)
+        spread.toValue = light.endPoint
+        spread.timingFunction = enterEase
+        transient(light, on: parent, tracks: [spread], duration: layout)
+    }
+
+    static func segment(_ view: NSSegmentedControl, from previous: Int) {
+        let key = "aqb.segment"
+        let old = view.layer?.sublayers?.first { $0.name == key }
+        let start = old?.presentation()?.position.x
+        old?.removeFromSuperlayer()
+        guard previous != view.selectedSegment, (0..<view.segmentCount).contains(previous),
+              view.selectedSegment >= 0, view.bounds.height > 6, let parent = target(view, key: key) else { return }
+        let slot = view.bounds.width / CGFloat(view.segmentCount)
+        func center(_ index: Int) -> CGFloat {
+            let rtl = view.userInterfaceLayoutDirection == .rightToLeft
+            return slot * (CGFloat(rtl ? view.segmentCount - index - 1 : index) + 0.5)
+        }
+        let pill = CALayer()
+        pill.name = key
+        pill.frame = CGRect(x: center(view.selectedSegment) - slot / 2 + 2, y: 2,
+                            width: slot - 4, height: view.bounds.height - 4)
+        pill.cornerRadius = FormStyle.radius - 1
+        pill.backgroundColor = Theme.accent.withAlphaComponent(0.16).resolvedCGColor()
+        let slide = CABasicAnimation(keyPath: "position.x")
+        slide.fromValue = start ?? center(previous)
+        slide.toValue = pill.position.x
+        slide.timingFunction = enterEase
+        let stretch = CAKeyframeAnimation(keyPath: "transform.scale.x")
+        stretch.values = [0.9, 1.09, 1]
+        transient(pill, on: parent, tracks: [slide, stretch], duration: standard)
+    }
+
+    private static func transient(_ mark: CALayer, on parent: CALayer, tracks: [CAAnimation], duration: TimeInterval) {
+        guard let key = mark.name else { return }
+        mark.opacity = 0
+        parent.addSublayer(mark)
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0.85, 1, 0]
+        fade.keyTimes = [0, 0.65, 1]
+        let group = CAAnimationGroup()
+        group.animations = tracks + [fade]
+        group.duration = duration
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak mark] in mark?.removeFromSuperlayer() }
+        play(group, on: mark, key: key)
+        CATransaction.commit()
+    }
+
     static func pulse(_ view: NSView) {
         let key = "aqb.press"
         guard let layer = target(view, key: key) else { return }
@@ -225,9 +393,7 @@ class ThemeSegments: NSSegmentedControl {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let before = selectedSegment
         super.mouseDown(with: event)
-        if selectedSegment != before { QuotaMotion.pulse(self) }
         showsKeyboardFocus = false
         needsDisplay = true
     }
@@ -235,6 +401,13 @@ class ThemeSegments: NSSegmentedControl {
     override func keyDown(with event: NSEvent) {
         showKeyboardFocus()
         super.keyDown(with: event)
+    }
+
+    private var lastDrawnSegment = -1
+
+    override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
+        if lastDrawnSegment >= 0 { QuotaMotion.segment(self, from: lastDrawnSegment) }
+        return super.sendAction(action, to: target)
     }
 
     func drawKeyboardFocus() {
@@ -249,9 +422,11 @@ class ThemeSegments: NSSegmentedControl {
         defer { drawKeyboardFocus() }
         guard segmentCount > 0 else { return }
         let slot = bounds.width / CGFloat(segmentCount)
+        lastDrawnSegment = selectedSegment
         let bottom = isFlipped ? bounds.maxY - 2 : bounds.minY
+        let radius = FormStyle.radius
         Theme.accent.withAlphaComponent(0.09).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
         for index in 0..<segmentCount {
             let visual = userInterfaceLayoutDirection == .rightToLeft ? segmentCount - 1 - index : index
             let x = CGFloat(visual) * slot
@@ -260,11 +435,15 @@ class ThemeSegments: NSSegmentedControl {
             let text = (label(forSegment: index) ?? "") as NSString
             let solid = selected && Theme.design != .claude
             if solid {
-                Theme.accent.withAlphaComponent(active ? 1 : 0.4).setFill()
-                NSBezierPath(roundedRect: NSRect(x: x + 2, y: 2, width: slot - 4, height: bounds.height - 4), xRadius: 6, yRadius: 6).fill()
+                let path = NSBezierPath(roundedRect: NSRect(x: x + 2, y: 2, width: slot - 4, height: bounds.height - 4),
+                                        xRadius: radius - 1, yRadius: radius - 1)
+                Theme.surface.withAlphaComponent(active ? 1 : 0.4).setFill()
+                path.fill()
+                Theme.accent.withAlphaComponent(0.24).setStroke()
+                path.lineWidth = 1
+                path.stroke()
             }
-            let contrast: NSColor = Theme.isDark(effectiveAppearance) ? Theme.background : .white
-            let ink = active ? (solid ? contrast : Theme.accent) : NSColor.disabledControlTextColor
+            let ink = active ? (selected ? Theme.accent : Theme.secondary) : NSColor.disabledControlTextColor
             let style: [NSAttributedString.Key: Any] = [.foregroundColor: ink,
                 .font: NSFont.systemFont(ofSize: 13, weight: selected ? .semibold : .regular)]
             let size = text.size(withAttributes: style)

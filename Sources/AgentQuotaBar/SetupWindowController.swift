@@ -344,7 +344,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
     private func fieldGroup(title: String, key: String, placeholder: String, secure: Bool) -> NSView {
         let titleLabel = label(title, size: 10.5, color: Theme.secondary)
-        let field: NSTextField = secure ? NSSecureTextField() : NSTextField()
+        let field: NSTextField = secure ? QuotaSecureTextField() : QuotaTextField()
         FormStyle.apply(to: field)
         let stored = service.config.string(key)
         field.placeholderString = secure && !stored.isEmpty ? "已保存，留空保留" : placeholder

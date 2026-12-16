@@ -539,6 +539,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     @objc private func showDay(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, let date = Self.dateFormatter.date(from: key) else { return }
         let changed = !selectedDay.isEmpty && selectedDay != key
+        let previousDay = cellsByDay[selectedDay]
         let forward = key > selectedDay
         selectedDay = key
         prev.isEnabled = sender !== dayButtons.first
@@ -582,11 +583,13 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         if changed { detailRows.enclosingScrollView?.contentView.scroll(to: .zero) }
         for day in dayButtons { day.selectedDate = day === sender }
         if changed {
-            QuotaMotion.page(detailRows, forward: forward)
+            QuotaMotion.reveal(detailRows, duration: QuotaMotion.feedback, initial: 0.55)
             QuotaMotion.page(trend, forward: forward)
             QuotaMotion.settle(tokenTotal)
             QuotaMotion.settle(selectedDate)
-            QuotaMotion.pulse(sender)
+            if let previousDay {
+                QuotaMotion.glide(from: previousDay, to: sender, in: calendarStack, calendar: true)
+            }
         }
     }
 

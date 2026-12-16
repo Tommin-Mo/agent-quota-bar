@@ -23,6 +23,8 @@ final class ThemeChoicePicker: AppearanceSegments {
         guard isEnabled, let index = card(at: event), isEnabled(forSegment: index) else { return }
         window?.makeFirstResponder(self)
         pressed = index
+        QuotaMotion.sheen(self, at: convert(event.locationInWindow, from: nil),
+                          rect: cardFrame(index), color: Theme.isDark(effectiveAppearance) ? .white : .black)
         updatePreview()
         needsDisplay = true
     }

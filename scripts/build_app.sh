@@ -4,7 +4,7 @@ set -euo pipefail
 # ── 版本号唯一来源 ───────────────────────────────────────────────
 # Info.plist 的 CFBundleShortVersionString / CFBundleVersion 由这两个变量生成。
 VERSION="1.0.0"
-BUILD="68"
+BUILD="70"
 
 BUNDLE_ID="com.tommin.agentquotabar"
 

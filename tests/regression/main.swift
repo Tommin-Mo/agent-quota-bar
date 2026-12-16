@@ -1024,6 +1024,14 @@ func submitNumber(_ field: NSTextField, _ input: String) {
     field.stringValue = input
     _ = field.sendAction(field.action, to: field.target)
 }
+settings2.selectPageForDebug("general")
+settings2.window!.contentView!.layoutSubtreeIfNeeded()
+let runtimeActions = settingsViews.compactMap { $0 as? NSButton }.filter {
+    ["刷新频率", "代理模式"].contains($0.accessibilityLabel() ?? "") || ["测速", "检查", "在访达中显示"].contains($0.title)
+}
+check(runtimeActions.count == 5 && runtimeActions.allSatisfy { $0.frame.size == NSSize(width: 120, height: 32) },
+      "runtime popups and actions share a 120 by 32 target")
+settings2.selectPageForDebug("alerts")
 let beforeThreshold = refreshRequests
 submitNumber(warn, "54.945605")
 check(warn.stringValue == "54.9" && ConfigStore().double("style.warningPercent", default: 0) == 54.9, "legacy precision agrees with persisted warning")
@@ -1031,6 +1039,71 @@ let warningScale = settingsViews.compactMap { $0 as? NSSlider }.first { $0.acces
 warningScale.doubleValue = 63.368674
 _ = warningScale.sendAction(warningScale.action, to: warningScale.target)
 check(warn.stringValue == "63.4" && warningScale.doubleValue == ConfigStore().double("style.warningPercent", default: 0), "slider, field and persisted threshold agree")
+do {
+    let host = settings2.window!
+    host.alphaValue = 0
+    host.orderBack(nil)
+    host.contentView!.layoutSubtreeIfNeeded()
+    func pointer(_ v: NSView, _ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+        let p = v.convert(NSPoint(x: x, y: v.bounds.midY), to: nil)
+        return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0,
+                                  windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    }
+    check(warn.pairedSlider === warningScale && danger.pairedSlider != nil && threshold is QuotaTextField &&
+          (threshold as? QuotaTextField)?.pairedSlider == nil, "only percent editors have drag grips")
+    warn.mouseDown(with: pointer(warn, .leftMouseDown, 10))
+    warn.mouseDragged(with: pointer(warn, .leftMouseDragged, 30))
+    check(warn.stringValue == "68.4" && ConfigStore().double("style.warningPercent", default: 0) == 63.4,
+          "dragging the grip previews the edit without saving")
+    warn.mouseDragged(with: pointer(warn, .leftMouseDragged, 1000))
+    warn.mouseUp(with: pointer(warn, .leftMouseUp, 1000))
+    check(warningScale.doubleValue == 99 && warn.stringValue == "99" && QuotaStyle.warningPercent == 99,
+          "release caps the scrub at the warning maximum")
+    warningScale.mouseDown(with: pointer(warningScale, .leftMouseDown, warningScale.bounds.maxX - 8))
+    warningScale.mouseDragged(with: pointer(warningScale, .leftMouseDragged, -100))
+    check(warn.stringValue == "2" && QuotaStyle.warningPercent == 99, "slider previews the exact minimum without persisting")
+    warningScale.mouseDragged(with: pointer(warningScale, .leftMouseDragged, warningScale.bounds.midX))
+    warningScale.mouseUp(with: pointer(warningScale, .leftMouseUp, warningScale.bounds.midX))
+    check(warningScale.doubleValue == QuotaStyle.warningPercent && QuotaStyle.warningPercent < 99 &&
+          Double(warn.stringValue) == QuotaStyle.warningPercent, "slider releases one synchronized value")
+    check(host.makeFirstResponder(warn) && warn.currentEditor() != nil, "grip field keeps the native text editor")
+    _ = host.makeFirstResponder(nil)
+    submitNumber(warn, "63.4")
+    func arrow(_ modifiers: NSEvent.ModifierFlags) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                                    windowNumber: host.windowNumber, context: nil, characters: "\u{F703}",
+                                    charactersIgnoringModifiers: "\u{F703}", isARepeat: false, keyCode: 124)!
+        warningScale.keyDown(with: event)
+    }
+    arrow([])
+    check(warn.stringValue == "64.4", "arrow adjusts the threshold by one point")
+    arrow(.option)
+    check(warn.stringValue == "64.5" && QuotaStyle.warningPercent == 64.5, "option-arrow moves a tenth and commits the preview")
+    check(warningScale.accessibilityPerformDecrement() && warn.stringValue == "63.5", "accessible decrement follows the same step")
+    submitNumber(warn, "63.4")
+    let adjustable = ThemeSlider(frame: NSRect(x: 0, y: 0, width: 140, height: 18))
+    adjustable.minValue = 0.5
+    adjustable.maxValue = 1.5
+    adjustable.doubleValue = 1
+    adjustable.step = 0.01
+    adjustable.target = probe
+    adjustable.action = #selector(ActionProbe.change)
+    let actions = probe.count
+    check(adjustable.accessibilityPerformIncrement() && adjustable.doubleValue == 1.01 && probe.count == actions + 1,
+          "scale step delivers one action")
+    adjustable.isEnabled = false
+    check(!adjustable.accessibilityPerformIncrement() && adjustable.doubleValue == 1.01 && probe.count == actions + 1,
+          "disabled slider never edits or persists")
+    let nav = tabs[0].superview!
+    for i in 0..<12 { settings2.selectPageForDebug(i % 2 == 0 ? "menubar" : "alerts") }
+    func markers() -> Int { nav.layer?.sublayers?.filter { $0.name == "aqb.selection" }.count ?? 0 }
+    check(markers() == (QuotaMotion.reducesMotion ? 0 : 1) && !warn.isHiddenOrHasHiddenAncestor,
+          "fast tab changes keep one marker and select the last page")
+    RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+    check(markers() == 0 && warn.layer?.sublayers?.contains { $0.name == "aqb.accent" } != true,
+          "temporary focus and navigation layers retire")
+    host.orderOut(nil)
+}
 submitNumber(warn, "")
 check(refreshRequests == beforeThreshold, "threshold edits never trigger quota collection")
 check(warn.stringValue == "63.4" && ConfigStore().double("style.warningPercent", default: 0) == 63.4, "empty warning restores the saved threshold")
@@ -1268,6 +1341,15 @@ do {
     let rows = handles()
     let before = ProviderRegistry.displayOrder(service.config.stringArray("providerOrder"))
     check(rows.count == before.count && !views(root).contains { ($0 as? NSButton)?.title == "上移" || ($0 as? NSPopUpButton)?.accessibilityLabel() == "调整服务顺序" }, "one drag handle per service replaces the order picker")
+    let heading = views(root).compactMap { $0 as? NSTextField }.first { $0.stringValue == "连接状态" }
+    check(rows.allSatisfy { handle in
+        guard let heading, let header = heading.superview, let row = handle.superview,
+              let status = row.subviews.first(where: { $0.identifier?.rawValue == "service-status" }),
+              let toggle = row.subviews.first(where: { $0 is AccentSwitch }) else { return false }
+        // NSTextField's frame includes the leading text inset. Compare the alignment edge.
+        let edge = header.convert(heading.alignmentRect(forFrame: heading.frame), to: row).minX
+        return abs(status.frame.minX - edge) <= 1 && abs(status.frame.midY - toggle.frame.midY) <= 1
+    }, "service statuses align under their heading on the same line as visibility controls")
     let handle = rows[2]
     let toggle = views(handle.superview!).compactMap { $0 as? AccentSwitch }.first!
     let moved = before[2]
@@ -2062,6 +2144,65 @@ do {
     check(expired.isEmpty, "expired deadline skips producer")
 } catch {
     check(false, "sequential process pipeline")
+}
+
+// Test presentation changes without collecting data or touching live preferences.
+do {
+    let previous = QuotaReadout(provider("opencode", [window("5 小时", 100), window("本周", 67.01)]))
+    func reading(_ percent: Double, _ extra: [String: Any] = [:]) -> QuotaReadout {
+        QuotaReadout(provider("opencode", [window("5 小时", 100), window("本周", percent)], extra))
+    }
+    check(reading(60).changesReading(from: previous), "secondary quota changes get motion")
+    check(!reading(67.02).changesReading(from: previous), "equal displayed percentages stay still")
+    check(!reading(60, ["cached": true]).changesReading(from: previous) &&
+          !reading(60, ["account": "another"]).changesReading(from: previous) &&
+          !reading(60, ["status": "error"]).changesReading(from: previous), "stale or incomparable readings stay still")
+    let service = QuotaService(publishWidgets: false)
+    let sample = [provider("opencode", [window("5 小时", 100), window("本周", 72), window("本月", 33)]),
+                  provider("codex", [window("本周", 79)]), provider("workbuddy", [credit("3302")]),
+                  provider("trae", [credit("2478.02")]), provider("doubao", [credit("13351")]),
+                  provider("deepseek", [credit("0.27", "CNY")])]
+    service.config.set("providerOrder", sample.map(\.id))
+    let panel = QuotaPanelController(service: service)
+    let host = panel.makePanel()
+    host.alphaValue = 0
+    panel.availableHeight = 760
+    panel.update(snapshot: snap(sample), error: nil, isRefreshing: false)
+    host.setContentSize(panel.preferredContentSize)
+    host.orderBack(nil)
+    panel.setPanelVisible(true)
+    let reduce = QuotaMotion.reducesMotion
+    let tiles = views(panel.view).compactMap { $0 as? QuotaTile }
+    var next = sample
+    next[2] = provider("workbuddy", [credit("3152")])
+    let data = snap(next)
+    panel.update(snapshot: data, error: nil, isRefreshing: false)
+    let animated = tiles.filter { $0.layer?.animation(forKey: "aqb.reading") != nil }
+    check(tiles.count == 6 && tiles[2].item.provider == next[2] &&
+          animated.map { $0.item.provider.id } == (reduce ? [] : ["workbuddy"]), "only changed wallets animate and final values are immediate")
+    func wait() { RunLoop.current.run(until: Date().addingTimeInterval(0.32)) }
+    if let button = views(panel.view).compactMap({ $0 as? NSButton }).first(where: { $0.accessibilityLabel() == "立即刷新" }) {
+        var requests = 0
+        panel.compact.onRefresh = { [weak panel] in
+            requests += 1
+            panel?.update(snapshot: nil, error: nil, isRefreshing: true)
+        }
+        func refresh() { _ = button.sendAction(button.action, to: button.target) }
+        func progress() -> Int { button.subviews.filter { $0 is NSProgressIndicator }.count }
+        refresh()
+        refresh()
+        check(!button.isEnabled && progress() == 0 && requests == 1, "slow refresh guards repeated actions before the spinner delay")
+        panel.update(snapshot: data, error: nil, isRefreshing: false)
+        wait()
+        check(progress() == 0 && button.isEnabled && animated.allSatisfy { $0.layer?.animation(forKey: "aqb.reading") == nil },
+              "fast refresh cancels pending progress and row animations expire")
+        refresh()
+        wait()
+        check(progress() == (reduce ? 0 : 1) && button.accessibilityLabel() == "正在刷新…", "slow refresh respects reduced motion and reports status")
+        panel.setPanelVisible(false)
+        check(progress() == 0 && button.imagePosition == .imageOnly, "closing releases progress and restores the icon")
+    } else { check(false, "overview refresh button exists") }
+    host.orderOut(nil)
 }
 
 exit(failures == 0 ? 0 : 1)

@@ -110,6 +110,15 @@ struct QuotaReadout {
         value = !p.isUsable ? "—" : p.displayPrimaryValue.isEmpty ? "未知" : p.displayPrimaryValue
     }
 
+    func changesReading(from previous: QuotaReadout) -> Bool {
+        guard provider.isUsable, previous.provider.isUsable, provider.cached != true,
+              provider.identity == previous.provider.identity else { return false }
+        if !periodic { return value != previous.value }
+        return zip(windows, previous.windows).contains {
+            $0.remainingPercent.map(quotaPercentText) != $1.remainingPercent.map(quotaPercentText)
+        }
+    }
+
     var summary: String {
         var parts = [name, note, provider.cacheDescription ?? "", provider.serviceStatusDescription ?? ""]
         for m in provider.metrics {
@@ -637,9 +646,15 @@ final class QuotaOverview: NSView {
             guard tile.item.windows.map(\.label) == next.windows.map(\.label) else { return false }
             changes.append((tile,next))
         }
+        var changedIndex = 0
         for (tile,next) in changes {
+            let changed = next.changesReading(from: tile.item)
             tile.replaceReading(next)
             configure(tile)
+            if changed {
+                QuotaMotion.reading(tile, index: changedIndex)
+                changedIndex += 1
+            }
         }
         return true
     }
@@ -833,7 +848,41 @@ final class QuotaOverview: NSView {
     @objc private func historyTapped() { owner?.compact.onHistory?() }
     @objc private func settingsTapped() { owner?.compact.onOpenSettings?() }
     @objc private func themeTapped() { owner?.compact.onToggleAppearance?() }
-    @objc private func refreshTapped() { owner?.compact.onRefresh?() }
+    private var refreshDelay: DispatchWorkItem?
+    private var progress: NSProgressIndicator?
+    @objc private func refreshTapped() {
+        guard refresh.isEnabled, let action = owner?.compact.onRefresh else { return }
+        let delay = DispatchWorkItem { [weak self] in
+            guard let self, self.window?.isVisible == true, !self.refresh.isEnabled,
+                  !QuotaMotion.reducesMotion else { return }
+            let spinner = NSProgressIndicator(frame: self.refresh.bounds.insetBy(dx: 9, dy: 9))
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.setAccessibilityElement(false)
+            self.refresh.imagePosition = .noImage
+            self.refresh.addSubview(spinner)
+            self.progress = spinner
+            spinner.startAnimation(nil)
+        }
+        refreshDelay?.cancel()
+        refreshDelay = delay
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: delay)
+        action()
+    }
+
+    private func stopProgress() {
+        refreshDelay?.cancel()
+        refreshDelay = nil
+        progress?.stopAnimation(nil)
+        progress?.removeFromSuperview()
+        progress = nil
+        refresh.imagePosition = .imageOnly
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, refreshDelay != nil { stopProgress() }
+        super.viewWillMove(toWindow: newWindow)
+    }
     @objc private func checkinTapped() { owner?.compact.onCheckin?() }
     func configure(_ tile: QuotaTile) {
         if let owner {
@@ -906,7 +955,13 @@ final class QuotaOverview: NSView {
     }
 
     func updateStamp(_ date: Date?, offline: Bool, error: String?, refreshing: Bool) {
-        if refresh.isEnabled == refreshing { refresh.isEnabled = !refreshing }
+        if !refreshing, refreshDelay != nil { stopProgress() }
+        if refresh.isEnabled == refreshing {
+            refresh.isEnabled = !refreshing
+            let title = refreshing ? "正在刷新…" : "立即刷新"
+            refresh.setAccessibilityLabel(title)
+            refresh.toolTip = title
+        }
         let stale = offline || error != nil
         let stamp: String
         if offline { stamp = "离线 · 上次数据" }

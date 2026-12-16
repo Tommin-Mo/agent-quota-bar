@@ -7,10 +7,10 @@ private enum SettingsLayout {
     static let rowMinHeight: CGFloat = 38
     static let rowPadding: CGFloat = 4
     static let captionSpacing: CGFloat = 5
-    static let controlHeight: CGFloat = 28
-    static let buttonHeight: CGFloat = 28
-    static let actionWidth: CGFloat = 88
-    static let wideActionWidth: CGFloat = 112
+    static let controlHeight: CGFloat = 32
+    static let actionWidth: CGFloat = 120
+    static let serviceWidth: CGFloat = 210
+    static let serviceGap: CGFloat = 16
 
     static let radius: CGFloat = 10
 }
@@ -84,13 +84,22 @@ final class AccentSwitch: NSSwitch {
         updateTint()
     }
 
+    override var isEnabled: Bool { didSet { updateTint() } }
+
     override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
         updateTint()
-        if isOn && !QuotaMotion.reducesMotion {
+        thumb.removeAnimation(forKey: "switch")
+        if isEnabled, window?.isVisible == true, !isHiddenOrHasHiddenAncestor, !QuotaMotion.reducesMotion {
             let slide = CABasicAnimation(keyPath: "position.x")
-            slide.fromValue = thumb.frame.width / 2 + 2
-            slide.duration = QuotaMotion.feedback
-            thumb.add(slide, forKey: "switch")
+            slide.fromValue = thumb.presentation()?.position.x ?? tint.bounds.width - thumb.position.x
+            slide.toValue = thumb.position.x
+            slide.timingFunction = QuotaMotion.enterEase
+            let stretch = CAKeyframeAnimation(keyPath: "transform.scale.x")
+            stretch.values = [1, 1.16, 0.94, 1]
+            let motion = CAAnimationGroup()
+            motion.animations = [slide, stretch]
+            motion.duration = QuotaMotion.standard
+            thumb.add(motion, forKey: "switch")
         }
         return super.sendAction(action, to: target)
     }
@@ -99,15 +108,21 @@ final class AccentSwitch: NSSwitch {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        tint.isHidden = !isOn || !isEnabled
+        tint.isHidden = !isEnabled
         guard !tint.isHidden else { return }
         let size = intrinsicContentSize
         tint.frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
                             width: size.width, height: size.height)
         tint.cornerRadius = size.height / 2
-        tint.backgroundColor = Theme.accent.resolvedForAppearance(effectiveAppearance).cgColor
-        let width = min(26, size.width * 0.54)
-        thumb.frame = CGRect(x: size.width - width - 2, y: 2, width: width, height: size.height - 4)
+        let accent = Theme.accent.resolvedForAppearance(effectiveAppearance)
+        let idle = Theme.surface.resolvedForAppearance(effectiveAppearance).blended(withFraction: 0.22, of: accent)
+        tint.backgroundColor = (isOn ? accent : idle ?? Theme.separator).cgColor
+        tint.borderColor = accent.withAlphaComponent(0.28).cgColor
+        tint.borderWidth = 1
+        let width = min(24, size.width * 0.49)
+        let right = isOn != (userInterfaceLayoutDirection == .rightToLeft)
+        thumb.backgroundColor = (isOn && Theme.isDark(effectiveAppearance) ? Theme.background : NSColor.white).resolvedCGColor()
+        thumb.frame = CGRect(x: right ? size.width - width - 3 : 3, y: 3, width: width, height: size.height - 6)
         thumb.cornerRadius = thumb.bounds.height / 2
     }
 }
@@ -130,7 +145,7 @@ final class SettingsTabButton: NSButton {
         self.imageScaling = .scaleProportionallyDown
         self.font = .systemFont(ofSize: 14, weight: .medium)
         self.wantsLayer = true
-        self.layer?.cornerRadius = Theme.design == .glass ? 11 : 6
+        self.layer?.cornerRadius = FormStyle.radius + 2
         self.layer?.cornerCurve = .continuous
         setAccessibilityLabel(title)
         applyStyle()
@@ -576,6 +591,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     // These controls outlive the page that hosts them when the theme changes.
     private func setWidth(_ width: CGFloat, for control: NSView) {
+        if control is SettingsPopUpButton, !control.constraints.contains(where: { $0.identifier == "settings-height" }) {
+            let height = control.heightAnchor.constraint(equalToConstant: SettingsLayout.controlHeight)
+            height.identifier = "settings-height"
+            height.isActive = true
+        }
         if let constraint = control.constraints.first(where: {
             $0.firstItem === control && $0.firstAttribute == .width && $0.secondItem == nil &&
                 $0.relation == .equal && $0.identifier == "settings-width"
@@ -624,14 +644,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             refreshPopup.addItem(withTitle: title)
             refreshPopup.lastItem?.representedObject = seconds
         }
-        refreshPopup.font = .systemFont(ofSize: 12)
+        refreshPopup.font = .systemFont(ofSize: 13, weight: .medium)
         refreshPopup.bezelStyle = .texturedRounded
         refreshPopup.controlSize = .large
         refreshPopup.setAccessibilityLabel("刷新频率")
         refreshPopup.target = self
         refreshPopup.action = #selector(refreshOptionChanged)
         refreshPopup.translatesAutoresizingMaskIntoConstraints = false
-        setWidth(96, for: refreshPopup)
+        setWidth(SettingsLayout.actionWidth, for: refreshPopup)
         refreshPopup.setContentHuggingPriority(.required, for: .horizontal)
         refreshPopup.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -639,10 +659,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         proxyMode.addItems(withTitles: ["跟随系统", "关闭代理", "自定义地址"])
         proxyMode.bezelStyle = .texturedRounded
         proxyMode.controlSize = .large
+        proxyMode.font = .systemFont(ofSize: 13, weight: .medium)
         proxyMode.setAccessibilityLabel("代理模式")
         proxyMode.target = self
         proxyMode.action = #selector(proxyModeChanged)
-        setWidth(140, for: proxyMode)
+        setWidth(SettingsLayout.actionWidth, for: proxyMode)
         proxyField.font = .systemFont(ofSize: 12)
         proxyField.bezelStyle = .roundedBezel
         proxyField.controlSize = .large
@@ -656,7 +677,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         proxyError.textColor = Theme.danger
         proxyError.isHidden = true
-        let proxyControls = NSStackView(views: [proxyMode, proxyField])
+        let proxyControls = NSStackView(views: [proxyField, proxyMode])
         proxyControls.orientation = .horizontal
         proxyControls.alignment = .centerY
         proxyControls.spacing = 8
@@ -711,15 +732,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         checkinHourPopup.action = #selector(checkinHourChanged)
         checkinHourPopup.setAccessibilityLabel("签到时间")
         checkinHourPopup.translatesAutoresizingMaskIntoConstraints = false
-        setWidth(120, for: checkinHourPopup)
+        setWidth(SettingsLayout.actionWidth, for: checkinHourPopup)
 
         checkinStatusLabel.font = .systemFont(ofSize: 10)
         checkinStatusLabel.textColor = Theme.tertiary
         checkinStatusLabel.setAccessibilityLabel("签到状态")
-        checkinButton.bezelStyle = .inline
-        checkinButton.isBordered = false
-        checkinButton.font = .systemFont(ofSize: 10.5, weight: .medium)
-        checkinButton.contentTintColor = Theme.accent
+        styleActionButton(checkinButton)
         checkinButton.target = self
         checkinButton.action = #selector(checkinNow)
         let checkinStatusRow = NSStackView(views: [checkinStatusLabel, checkinButton])
@@ -790,12 +808,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         fixedProviderPopup.translatesAutoresizingMaskIntoConstraints = false
         setWidth(Self.pickerWidth, for: fixedProviderPopup)
 
+        scaleSlider.step = 0.01
         scaleSlider.minValue = 0.5
         scaleSlider.maxValue = 1.5
         scaleSlider.doubleValue = service.menuBarIconScaleFactor
         scaleSlider.target = self
         scaleSlider.action = #selector(scaleChanged)
         scaleSlider.isContinuous = false
+        scaleSlider.preview = { [weak self] value in
+            self?.scaleLabel.stringValue = String(format: "%.2f×", value)
+        }
         scaleSlider.setAccessibilityLabel("菜单栏图标大小")
         scaleSlider.translatesAutoresizingMaskIntoConstraints = false
         setWidth(188, for: scaleSlider)
@@ -807,7 +829,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let resetScale = styleActionButton(ThemeButton(title: "恢复默认", target: self, action: #selector(resetScale)))
         resetScale.bezelStyle = .rounded
         resetScale.isBordered = true
-        resetScale.font = .systemFont(ofSize: 12)
         resetScale.contentTintColor = Theme.accent
 
         let scaleRow = NSStackView(views: [scaleSlider, scaleLabel, resetScale])
@@ -858,14 +879,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let tableHeader = NSView()
         tableHeader.heightAnchor.constraint(equalToConstant: 33).isActive = true
         let nameHeading = label("额度页顺序", size: 12, weight: .medium, color: Theme.secondary)
+        let statusHeading = label("连接状态", size: 12, weight: .medium, color: Theme.secondary)
         let visibilityHeading = label("显示", size: 12, weight: .medium, color: Theme.secondary)
         let accountHeading = label("账户与接入", size: 12, weight: .medium, color: Theme.secondary)
-        for heading in [nameHeading, visibilityHeading, accountHeading] {
+        for heading in [nameHeading, statusHeading, visibilityHeading, accountHeading] {
             tableHeader.addSubview(heading)
             heading.translatesAutoresizingMaskIntoConstraints = false
             heading.centerYAnchor.constraint(equalTo: tableHeader.centerYAnchor).isActive = true
         }
         nameHeading.leadingAnchor.constraint(equalTo: tableHeader.leadingAnchor).isActive = true
+        statusHeading.leadingAnchor.constraint(equalTo: tableHeader.leadingAnchor,
+                                               constant: SettingsLayout.serviceWidth + SettingsLayout.serviceGap).isActive = true
         accountHeading.centerXAnchor.constraint(equalTo: tableHeader.trailingAnchor, constant: -SettingsLayout.actionWidth / 2).isActive = true
         let directory = ClosureButton(title: "接入目录…") { [weak self] in
             guard let self else { return }
@@ -876,12 +900,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             } catch { NSApp.presentError(error) }
         }
         directory.toolTip = "打开其他 Agent 的额度文件目录"
-        _ = styleActionButton(directory, width: SettingsLayout.actionWidth)
+        _ = styleActionButton(directory)
         serviceList.translatesAutoresizingMaskIntoConstraints = false
         serviceList.setAccessibilityElement(true)
         serviceList.setAccessibilityRole(.list)
         serviceList.setAccessibilityLabel("服务与账户列表")
-        let reset = styleActionButton(ThemeButton(title: "恢复默认顺序", target: self, action: #selector(resetOrder)), width: SettingsLayout.wideActionWidth)
+        let reset = styleActionButton(ThemeButton(title: "恢复默认顺序", target: self, action: #selector(resetOrder)))
         let footer = NSStackView(views: [directory, NSView(), reset])
         footer.orientation = .horizontal
         footer.edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
@@ -968,7 +992,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             field.action = #selector(percentChanged(_:))
             setWidth(88, for: field)
         }
-        func thresholdControl(_ field: NSTextField, _ slider: NSSlider, _ name: String) -> NSView {
+        func thresholdControl(_ field: QuotaTextField, _ slider: ThemeSlider, _ name: String) -> NSView {
+            field.pairedSlider = slider
+            slider.preview = { [weak field] value in
+                field?.stringValue = Self.thresholdText(value)
+            }
             slider.minValue = field === warningSlider ? 2 : 1
             slider.maxValue = field === warningSlider ? 99 : 98
             slider.isContinuous = false
@@ -984,8 +1012,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let dangerControl = thresholdControl(dangerSlider, dangerScale, "危险阈值")
         reloadPercentFields()
 
-        warningSlider.toolTip = "2–99%，低于或等于此值时提醒"
-        dangerSlider.toolTip = "至少比警戒值低 1 个百分点"
+        warningSlider.toolTip = "2–99%，拖动左侧圆点调整，或点击数字输入"
+        dangerSlider.toolTip = "至少比警戒值低 1 个百分点，拖动左侧圆点调整，或点击数字输入"
         return [controlRow("警戒阈值（%）", warningControl, caption: nil), separator(),
                 controlRow("危险阈值（%）", dangerControl, caption: nil)]
     }
@@ -1012,19 +1040,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         notifyStatusLabel.lineBreakMode = .byTruncatingTail
         notifyStatusLabel.setAccessibilityLabel("通知权限状态")
 
-        testNotifyButton.bezelStyle = .inline
-        testNotifyButton.isBordered = false
-        testNotifyButton.font = .systemFont(ofSize: 11)
-        testNotifyButton.contentTintColor = Theme.accent
+        styleActionButton(testNotifyButton)
         testNotifyButton.target = self
         testNotifyButton.action = #selector(testNotification)
 
-        testNotifyButton.font = .systemFont(ofSize: 12)
-        testNotifyButton.contentTintColor = Theme.accent
-        notificationSettingsButton.bezelStyle = .inline
-        notificationSettingsButton.isBordered = false
-        notificationSettingsButton.font = .systemFont(ofSize: 12)
-        notificationSettingsButton.contentTintColor = Theme.accent
+        styleActionButton(notificationSettingsButton)
         notificationSettingsButton.target = self
         notificationSettingsButton.action = #selector(openNotificationSettings)
 
@@ -1141,7 +1161,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         resetColors.target = self
         resetColors.action = #selector(restoreThemeColors)
         resetColors.setAccessibilityLabel("恢复主题额度颜色")
-        _ = styleActionButton(resetColors, width: SettingsLayout.wideActionWidth)
+        _ = styleActionButton(resetColors)
         refreshColorWells()
         colorRow.addArrangedSubview(resetColors)
         colorRow.setCustomSpacing(20, after: colorWells[2])
@@ -1170,9 +1190,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         resetColors.isEnabled = QuotaStyle.hasCustomColors
     }
 
+    private static func thresholdText(_ value: Double) -> String {
+        let rounded = QuotaStyle.percent(value)
+        return String(format: rounded == rounded.rounded() ? "%.0f" : "%.1f", rounded)
+    }
+
     @objc private func thresholdDragged(_ slider: NSSlider) {
         let field = slider === warningScale ? warningSlider : dangerSlider
-        field.stringValue = NSNumber(value: QuotaStyle.percent(slider.doubleValue)).stringValue
+        field.stringValue = Self.thresholdText(slider.doubleValue)
         percentChanged(field)
     }
 
@@ -1185,6 +1210,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             thresholdError.stringValue = "\(ProviderStyles.style(for: id).shortName) 请输入 0–100000，已保留原值"
             thresholdError.isHidden = false
             sender.setAccessibilityHelp(thresholdError.stringValue)
+            QuotaMotion.accent(sender, invalid: true)
             return
         }
         thresholdError.isHidden = true
@@ -1194,8 +1220,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func reloadPercentFields() {
-        warningSlider.stringValue = NSNumber(value: QuotaStyle.warningPercent).stringValue
-        dangerSlider.stringValue = NSNumber(value: QuotaStyle.dangerPercent).stringValue
+        warningSlider.stringValue = Self.thresholdText(QuotaStyle.warningPercent)
+        dangerSlider.stringValue = Self.thresholdText(QuotaStyle.dangerPercent)
         warningScale.doubleValue = QuotaStyle.warningPercent
         dangerScale.maxValue = QuotaStyle.warningPercent - 1
         dangerScale.isEnabled = dangerScale.maxValue > dangerScale.minValue
@@ -1210,6 +1236,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             reloadPercentFields()
             let message = "请输入 " + lower.formatted() + "–" + upper.formatted() + "%，已保留原值"
             field.setAccessibilityHelp(message)
+            QuotaMotion.accent(field, invalid: true)
             hintLabel.stringValue = message
             hintLabel.textColor = Theme.danger
             return
@@ -1321,15 +1348,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         path.lineBreakMode = .byTruncatingMiddle
         path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let open = styleActionButton(ThemeButton(title: "打开配置文件…", target: self, action: #selector(openConfig)), width: SettingsLayout.wideActionWidth)
-        open.bezelStyle = .rounded
-        open.font = .systemFont(ofSize: 11)
-
         let backupPath = FileBackup.directory(for: ConfigStore.defaultURL)
         let backup = label(backupPath.path, size: 11, color: Theme.secondary)
         backup.lineBreakMode = .byTruncatingMiddle
         backup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let revealBackup = styleActionButton(ThemeButton(title: "在访达中显示", target: self, action: #selector(revealBackups)), width: SettingsLayout.wideActionWidth)
+        let revealBackup = styleActionButton(ThemeButton(title: "在访达中显示", target: self, action: #selector(revealBackups)))
         let backupControl = NSStackView(views: [backup, revealBackup])
         backupControl.orientation = .horizontal
         backupControl.alignment = .centerY
@@ -1343,7 +1366,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         endpointStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         probeButton.target = self
         probeButton.action = #selector(runEndpointProbe)
-        _ = styleActionButton(probeButton, width: SettingsLayout.actionWidth)
+        _ = styleActionButton(probeButton)
         let endpointControl = NSStackView(views: [endpointStatusLabel, probeButton])
         endpointControl.orientation = .horizontal
         endpointControl.alignment = .centerY
@@ -1358,7 +1381,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         installStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         installCheckButton.target = self
         installCheckButton.action = #selector(runInstallCheck)
-        _ = styleActionButton(installCheckButton, width: SettingsLayout.actionWidth)
+        _ = styleActionButton(installCheckButton)
         let installControl = NSStackView(views: [installStatusLabel, installCheckButton])
         installControl.orientation = .horizontal
         installControl.alignment = .centerY
@@ -1474,10 +1497,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @discardableResult
-    private func styleActionButton(_ button: NSButton, width: CGFloat = SettingsLayout.actionWidth) -> NSButton {
+    private func styleActionButton(_ button: NSButton) -> NSButton {
         button.bezelStyle = .rounded
+        button.isBordered = true
         button.controlSize = .regular
-        button.font = .systemFont(ofSize: 12, weight: .medium)
+        button.font = .systemFont(ofSize: 13, weight: .medium)
         button.contentTintColor = Theme.accent
         // Rebuilt settings pages reuse a few buttons; replace fixed dimensions
         // instead of stacking duplicate constraints on the same view.
@@ -1487,15 +1511,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             constraint.relation == .equal {
             constraint.isActive = false
         }
-        button.widthAnchor.constraint(equalToConstant: width).isActive = true
-        button.heightAnchor.constraint(equalToConstant: SettingsLayout.buttonHeight).isActive = true
+        button.widthAnchor.constraint(equalToConstant: SettingsLayout.actionWidth).isActive = true
+        button.heightAnchor.constraint(equalToConstant: SettingsLayout.controlHeight).isActive = true
         return button
     }
 
     private func controlRow(_ title: String, _ control: NSView, caption captionText: String?) -> NSView {
         if let popup = control as? NSPopUpButton {
             popup.controlSize = .large
-            popup.font = .systemFont(ofSize: 14)
+            popup.font = .systemFont(ofSize: 13, weight: .medium)
             popup.bezelStyle = .texturedRounded
             popup.contentTintColor = Theme.accent
         }
@@ -1571,10 +1595,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         statusRow.spacing = 5
         statusRow.alignment = .centerY
 
-        let info = NSStackView(views: [name, statusRow])
-        info.orientation = .vertical
-        info.alignment = .leading
-        info.spacing = 2
+        name.lineBreakMode = .byTruncatingTail
+        name.toolTip = style.shortName
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        status.lineBreakMode = .byTruncatingTail
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusRow.identifier = .init("service-status")
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -1598,7 +1624,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         account.identifier = NSUserInterfaceItemIdentifier(id)
         account.setAccessibilityLabel("\(style.shortName) 账户")
         account.translatesAutoresizingMaskIntoConstraints = false
-        account.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        setWidth(SettingsLayout.actionWidth, for: account)
         account.isHidden = true
         accountPopups[id] = account
 
@@ -1627,7 +1653,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             actions += [visibility, styleActionButton(source)]
         }
         grip.contentTintColor = Theme.secondary
-        let handle = ServiceOrderHandle(views: [grip, avatar, info, spacer])
+        let handle = ServiceOrderHandle(views: [grip, avatar, name, NSView()])
+        grip.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        handle.widthAnchor.constraint(equalToConstant: SettingsLayout.serviceWidth).isActive = true
         handle.spacing = 12
         handle.alignment = .centerY
         handle.focusRingType = .exterior
@@ -1637,11 +1665,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         handle.setAccessibilityLabel(style.shortName + " 额度页顺序")
         handle.setAccessibilityHelp(handle.toolTip)
         handle.onMove = { [weak self] index in self?.moveService(id, to: index) == true }
-        let row = NSStackView(views: [handle] + actions)
+        let row = NSStackView(views: [handle, statusRow, spacer] + actions)
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 11
-        row.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
+        row.spacing = SettingsLayout.serviceGap
+        row.edgeInsets = NSEdgeInsets(top: 12, left: 0, bottom: 12, right: 0)
         providerStatusViews[id] = (dot, status)
         return row
     }
@@ -1761,6 +1789,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard Self.destinations.indices.contains(index) else { return }
         window?.makeFirstResponder(nil)
         let previous = pageViews[selectedPage]
+        let source = navButtons[selectedPage]
         let forward = index > selectedPage
         if index != selectedPage { previous?.isHidden = true }
         selectedPage = index
@@ -1781,6 +1810,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if index == 0, previous != nil { populateFixedProviders() }
         if let previous, page !== previous {
             contentStack.enclosingScrollView?.contentView.scroll(to: .zero)
+            if let nav = source.superview {
+                QuotaMotion.glide(from: source, to: navButtons[index], in: nav, calendar: false)
+            }
             QuotaMotion.page(page, forward: forward)
         }
 
@@ -1842,6 +1874,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         rebuildServiceList()
         for id in providerOrder {
             guard let views = providerStatusViews[id] else { continue }
+            defer { views.text.toolTip = views.text.stringValue }
             guard let provider = snapshot?.providers.first(where: { $0.id == id }) else {
                 views.text.stringValue = "未检测"
                 views.text.textColor = Theme.secondary
@@ -2040,6 +2073,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             proxyError.stringValue = "代理地址无效"
             proxyError.isHidden = false
             proxyField.setAccessibilityHelp(hintLabel.stringValue)
+            QuotaMotion.accent(proxyField, invalid: true)
             return
         }
         proxyError.isHidden = true
@@ -2136,8 +2170,8 @@ final class AccountManagerWindowController: NSWindowController {
     private let listStack = NSStackView()
     private let formContainer = ThemedSurfaceView()
     private let formStack = NSStackView()
-    private let labelField = NSTextField()
-    private let identityField = NSTextField()
+    private let labelField = QuotaTextField()
+    private let identityField = QuotaTextField()
     private let accountMode = ThemeSegments(labels: ["Go 订阅", "Zen 余额"], trackingMode: .selectOne, target: nil, action: nil)
     private let editionSelector = SettingsPopUpButton()
     private var credentialRows: [String: NSView] = [:]
@@ -2327,7 +2361,7 @@ final class AccountManagerWindowController: NSWindowController {
                 formStack.addArrangedSubview(formRow("版本", editionSelector))
                 continue
             }
-            let field: NSTextField = Self.isSecret(key) ? NSSecureTextField() : NSTextField()
+            let field: NSTextField = Self.isSecret(key) ? QuotaSecureTextField() : QuotaTextField()
             FormStyle.apply(to: field)
             field.placeholderString = Self.placeholder(for: key)
             field.setAccessibilityLabel(Self.displayName(for: key))
