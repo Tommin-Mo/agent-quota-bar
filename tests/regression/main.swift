@@ -727,12 +727,30 @@ do {
     Theme.design = .original
     fontPanel.update(snapshot: fontSnapshot, error: nil, isRefreshing: false)
     fontPanel.view.layoutSubtreeIfNeeded()
-    let originalName = views(fontPanel.view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Codex" }?.font?.fontName ?? ""
-    Theme.design = .glass
-    fontPanel.refreshAppearance()
-    fontPanel.view.layoutSubtreeIfNeeded()
-    let glassName = views(fontPanel.view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Codex" }?.font?.fontName ?? ""
-    check(originalName.contains("LXGWWenKai") && !originalName.isEmpty && originalName != glassName, "墨绿 uses WenKai and rebuilds on theme switch")
+    for theme in DesignTheme.allCases {
+        Theme.design = theme
+        fontPanel.refreshAppearance()
+        fontPanel.view.layoutSubtreeIfNeeded()
+        let labels = views(fontPanel.view).compactMap { $0 as? NSTextField }
+        for field in labels where ["Codex","83%","额度概览"].contains(field.stringValue) {
+            let drawn = field.attributedStringValue.attribute(.font,at:0,effectiveRange:nil) as? NSFont
+            check(drawn == field.font,theme.title+" draws the assigned font for "+field.stringValue)
+        }
+        let name = labels.first { $0.stringValue == "Codex" }?.font
+        let value = labels.first { $0.stringValue == "83%" }?.font
+        let expected = theme == .claude ? "Georgia" : NSFont.systemFont(ofSize:16,weight:.semibold).familyName
+        check(name?.familyName == expected && value?.familyName == expected,theme.title+" compact fonts follow their overview roles")
+    }
+    func resetText(_ left: Double, _ detail:String) -> String? {
+        let metric = window("本月",left).merging(["detail":detail,"resetAt":1893456000000]) { _,n in n }
+        return QuotaReset(provider("opencode",[metric]).metrics[0])?.short
+    }
+    check(resetText(33,"2 小时 29 分钟后重置") == "2h 29m" && resetText(1,"2 天后重置") == "2d" &&
+          resetText(0,"已达上限 · 即将重置") == "即将重置" && resetText(34,"59 分钟后重置") == "59m",
+          "compact reminders preserve the collector units")
+    check(resetText(100,"") == nil && resetText(100,"1 小时后重置") == nil &&
+          ["剩余 2 / 5 次","-1 分钟后重置","45 小时后重置","2 天 70 分钟后重置",""].allSatisfy { resetText(45,$0) == nil },
+          "no countdown from placeholder resets, malformed times or unrelated descriptions")
 }
 let toolsInHeader = views(panel.view).compactMap { $0 as? HeaderIconButton }
 check(toolsInHeader.filter { $0.accessibilityLabel() == "用量历史" }.count == 1, "history has a dedicated header action")
@@ -1757,11 +1775,124 @@ do {
             panel.update(snapshot:nil,error:nil,isRefreshing:true)
             check(tiles().first === current.first,key+" refresh preserves rows")
             panel.update(snapshot:data,error:nil,isRefreshing:false)
+            var timed = sample
+            func countdown(_ label: String, _ left: Double, _ text: String) -> [String:Any] {
+                window(label,left).merging(["detail":text]) { _,value in value }
+            }
+            timed[0] = provider("opencode",[countdown("5 小时",76,"30 分钟后重置"),
+                                             countdown("本周",47,"3 天 12 小时后重置"),
+                                             countdown("本月",12,"2 小时 29 分钟后重置")])
+            panel.update(snapshot:snap(timed),error:nil,isRefreshing:false)
+            let hint = current.first?.accessibilityLabel() ?? ""
+            check(["5 小时 30 分钟后重置","本周 3 天 12 小时后重置","本月 2 小时 29 分钟后重置"].allSatisfy(hint.contains),
+                  key+" all three reset reminders stay with their periods after reordering")
+            check(current[0].action == nil,key+" visible reset times never need disclosure")
+            let orderedTimes = current[0].resets.map { $0?.short }
+            let expectedTimes = current[0].windows.map { ["5 小时":"30m","本周":"3d 12h","本月":"2h 29m"][$0.label] }
+            check(orderedTimes == expectedTimes,key+" rendered times follow the actual window order")
+            panel.update(snapshot:data,error:nil,isRefreshing:false)
+            check(tiles().first === current.first && !(current[0].toolTip ?? "").contains("后重置"),
+                  key+" removing reset times updates the same row")
+            let positions = current.map(\.frame)
             if let first = current.first {
-                _ = first.sendAction(first.action,to:first.target)
+                func extra() -> NSView? { views(panel.view).first { $0.identifier?.rawValue == "quota-supplement" } }
+                func reset(_ label: String, _ remaining: Double, _ text: String) -> [String:Any] {
+                    window(label,remaining).merging(["detail":text]) { _,new in new }
+                }
+                for tile in current {
+                    panel.showDetails(tile.item.provider.id)
+                    check(tile.action == nil && tile.reorder != nil && !tile.isHidden &&
+                          !tile.isAccessibilityElement() && tile.accessibilityChildren()?.count == 1 &&
+                          tile.toolTip?.contains("点按") != true && !panel.closeDetails(),
+                          key+" complete row is drag-only "+tile.item.provider.id)
+                }
+                var mixed = sample
+                let month = reset("本月",33,"2 小时后重置")
+                mixed[0] = provider("opencode",[window("5 小时",100),window("本周",100),month],["serviceStatus":"degraded"])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(first.action == nil && first.accessibilityLabel()?.contains("2 小时后重置") == true,
+                      key+" single reset stays on the face")
+                let complete = mixed
+                mixed[0] = provider("opencode",[reset("5 小时",73,"30 分钟后重置"),window("本周",100),month])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(first.action == nil && first.extraLines.isEmpty,key+" no duplicate countdown disclosure")
+                mixed[0] = provider("opencode",[reset("5 小时",73,"30 分钟后重置"),window("本周",100),month],["plan":"trial"])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(first.action != nil && first.isAccessibilityElement() && first.accessibilityRole() == .button,key+" new information enables disclosure")
+                panel.availableHeight = panel.preferredContentSize.height
+                if let action = first.action { _ = first.sendAction(action,to:first.target) }
+                check(tiles().first === first && !first.isHidden && positions.first == first.frame &&
+                      extra()?.frame.minY == first.frame.maxY && (extra()?.frame.maxY ?? 0) <= current[design == .claude ? 2 : 1].frame.minY &&
+                      !views(panel.view).contains { $0 is ProviderRowView }, key+" original header survives inline expansion")
+                let text = extra().map { views($0).compactMap { ($0 as? NSTextField)?.stringValue }.joined() } ?? ""
+                check(text == "Trial" && !text.contains("重置"),
+                      key+" only missing plan below the service")
+                check(views(panel.view).contains { $0 is NSScrollView },key+" constrained inline expansion scrolls")
+                if let action = first.action { _ = first.sendAction(action,to:first.target) }
+                check(extra() == nil && current.map(\.frame) == positions && !panel.closeDetails(),key+" second press collapses")
+                panel.showDetails("opencode")
+                panel.update(snapshot:snap(complete),error:nil,isRefreshing:false)
+                check(first.action == nil && first.accessibilityRole() == .staticText && !first.isHidden &&
+                      extra() == nil && current.map(\.frame) == positions && !views(panel.view).contains { $0 is NSScrollView },
+                      key+" refresh removes obsolete details and restores layout")
+                panel.availableHeight = 720
+                mixed = complete
+                mixed[1] = provider("codex",[window("本周",49)],["plan":"pro","subscriptionUntil":"2027-01-09T00:00:00Z"])
+                mixed[4] = provider("doubao",[credit("100").merging(["detail":"套餐 80 · 赠送 20"]) { _,new in new }])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                let weekly = tiles()[1]
+                let wallet = tiles()[4]
+                let weeklyFrame = weekly.frame
+                check(wallet.action != nil && tiles()[0].action == nil,
+                      key+" mixed rows offer only genuine additions")
+                panel.showDetails("codex")
+                let originalDetails = extra()
+                if design == .claude {
+                    check(weekly.action == nil && extra() == nil && weekly.frame == weeklyFrame &&
+                          weekly.accessibilityLabel()?.contains("Pro 200") == true &&
+                          weekly.accessibilityLabel()?.contains("到期") == true,
+                          key+" spare rows show plan and expiry without opening or stretching either column")
+                } else {
+                    check(weekly.frame == weeklyFrame && !weekly.isHidden && extra()?.frame.minY == weeklyFrame.maxY &&
+                          weekly.extraLines.contains { $0.contains("到期") },key+" weekly row keeps its plan and original track")
+                }
+                mixed[1].sampledAt = "2026-12-13T00:02:00Z"
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(extra() === originalDetails && weekly.frame == weeklyFrame,key+" sampling never replaces the open content")
+                panel.showDetails("doubao")
+                check(wallet.extraLines == ["套餐 80 · 赠送 20"] && extra()?.frame.minY == wallet.frame.maxY &&
+                      weekly.frame == weeklyFrame && !wallet.isHidden,key+" switch to wallet shows only breakdown")
+                _ = panel.closeDetails()
+                mixed[0] = provider("opencode",[reset("本周",100,"  "),reset("本月",33,"33%")])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                check(tiles()[0].action == nil && !tiles()[0].accessibilityPerformPress(),
+                      key+" blank and duplicate qualifiers cannot open details")
+                mixed[0] = provider("opencode",[reset("本周",100,String(repeating:"长说明",count:14))])
+                panel.update(snapshot:snap(mixed),error:nil,isRefreshing:false)
+                panel.showDetails("opencode")
+                check((extra()?.frame.height ?? 0) > 40 && tiles()[0].extraLines.count == 1,
+                      key+" long qualifier wraps instead of clipping")
+                _ = panel.closeDetails()
+                panel.setPanelVisible(false)
+                check(tiles().isEmpty && extra() == nil,key+" inline details close cleanly")
+            }
+            var detailed = sample
+            for i in detailed.indices { detailed[i] = provider(sample[i].id, [window("本周",71)], ["plan":"trial"]) }
+            panel.update(snapshot:snap(detailed),error:nil,isRefreshing:false)
+            let group = tiles()
+            if design == .claude {
+                check(group.first?.frame.height ?? 999 < 155,key+" one-period pair does not reserve rows for two more periods")
+            }
+            let baseline = group.map(\.frame)
+            for (i,tile) in group.enumerated() {
+                panel.showDetails(tile.item.provider.id)
                 panel.view.layoutSubtreeIfNeeded()
-                check(views(panel.view).contains { ($0 as? ProviderRowView)?.providerID == "opencode" && $0.bounds.height > 20 },key+" opens details")
-                check(panel.closeDetails() && !panel.closeDetails(),key+" dismisses details")
+                let extra = views(panel.view).first { $0.identifier?.rawValue == "quota-supplement" }
+                check(tile.frame == baseline[i] && !tile.isHidden && extra?.frame.minY == tile.frame.maxY &&
+                      !views(panel.view).contains { $0 is ProviderRowView } &&
+                      group.allSatisfy { !$0.isHidden && !($0.frame.intersects(extra?.frame ?? .zero)) },
+                      key+" keeps original service, type and neighbours "+tile.item.provider.id)
+                check(panel.closeDetails() && group.map(\.frame) == baseline,key+" restores "+tile.item.provider.id)
             }
             panel.setPanelVisible(false)
             check(tiles().isEmpty && !views(panel.view).contains { $0 is ProviderRowView },key+" closes cleanly")
@@ -1810,6 +1941,39 @@ do {
     check(tiles().isEmpty && panel.preferredContentSize.height <= 235 && views(panel.view).contains { $0 is ProviderRowView },"short screen uses paginated services")
     panel.setPanelVisible(false)
     host.contentViewController = nil
+    // Closing the window must detach the view tree without losing the controller or its actions.
+    var refreshCount = 0
+    panel.compact.onRefresh = { refreshCount += 1 }
+    var priorPanel: NSPanel?
+    for attempt in 1...4 {
+        let window = panel.makePanel()
+        panel.availableHeight = attempt == 2 ? 235 : 720
+        panel.update(snapshot:data,error:nil,isRefreshing:false)
+        window.setContentSize(panel.preferredContentSize)
+        panel.setPanelVisible(true)
+        let isCompact = attempt == 2
+        check(window !== priorPanel && window.contentViewController === panel &&
+              panel.view.window === window && window.styleMask.contains(.nonactivatingPanel) &&
+              window.isFloatingPanel && !window.hidesOnDeactivate && window.collectionBehavior.contains(.fullScreenAuxiliary),
+              "fresh panel keeps placement and focus policy \(attempt)")
+        if isCompact {
+            check(tiles().isEmpty && views(panel.view).contains { $0 is ProviderRowView },
+                  "short display keeps pagination after reopening")
+        } else {
+            check(tiles().map { $0.item.provider.id } == sample.map(\.id), "service order on reopening \(attempt)")
+            if let refresh = views(panel.view).compactMap({ $0 as? NSButton }).first(where: { $0.toolTip == "立即刷新" }) {
+                _ = refresh.sendAction(refresh.action,to:refresh.target)
+            }
+            panel.showDetails("codex")
+        }
+        panel.dismissPanel(window)
+        check(window.contentViewController == nil && !window.isVisible && tiles().isEmpty &&
+              !views(panel.view).contains { $0 is ProviderRowView } && !panel.closeDetails(),
+              "closing detaches the window, rows and details \(attempt)")
+        priorPanel = window
+    }
+    check(refreshCount == 3, "each new overview keeps one working refresh action")
+    panel.compact.onRefresh = nil
     NSApp.appearance = oldAppearance
     Theme.design = oldTheme
 }

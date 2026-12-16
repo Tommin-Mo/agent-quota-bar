@@ -8,7 +8,7 @@ extension Notification.Name {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private let quotaPanel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private var quotaPanel: NSPanel?
     private var panelAnchor = NSPoint.zero
     private var panelScreen: NSScreen?
     private var outsideGlobal: Any?
@@ -123,23 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         popoverController.onPreferredContentSizeChange = { [weak self] size in
-            guard let self, self.quotaPanel.isVisible else { return }
+            guard let self, self.quotaPanel?.isVisible == true else { return }
             self.positionPanel(size)
         }
-        quotaPanel.contentViewController = popoverController
-        quotaPanel.isReleasedWhenClosed = false
-        quotaPanel.animationBehavior = .none
-        quotaPanel.level = .popUpMenu
-        quotaPanel.isFloatingPanel = true
-        quotaPanel.hidesOnDeactivate = false
-        quotaPanel.isOpaque = false
-        quotaPanel.backgroundColor = .clear
-        quotaPanel.hasShadow = true
-        quotaPanel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        popoverController.view.wantsLayer = true
-        popoverController.view.layer?.cornerRadius = 18
-        popoverController.view.layer?.masksToBounds = true
-
         networkMonitor.onChange = { [weak self] online in
             guard let self else { return }
             if online && self.service.isOffline && !self.service.fullRefreshInFlight {
@@ -198,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         workspaceCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                     object: nil, queue: .main) { [weak self] note in
-            guard let self, self.quotaPanel.isVisible,
+            guard let self, self.quotaPanel?.isVisible == true,
                   let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             self.closePopover()
@@ -606,7 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         displayedProviderID = activeProviderID
 
-        if quotaPanel.isVisible { updatePanel(visibleSnapshot) }
+        if quotaPanel?.isVisible == true { updatePanel(visibleSnapshot) }
         scheduler.setOffline(service.isOffline)
 
         // A background sample should not lay out the hidden services table.
@@ -623,7 +609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 隐藏/停用的服务不在面板出现，也不应该继续发低额度横幅。
             NotificationService.shared.check(snapshot: snapshot, config: service.config)
         }
-        if quotaPanel.isVisible || settingsController?.selectedPage == 3 { refreshCheckinUI() }
+        if quotaPanel?.isVisible == true || settingsController?.selectedPage == 3 { refreshCheckinUI() }
 
         let env = ProcessInfo.processInfo.environment
         if let path = env["AQB_ICON_PREVIEW"], !didIconPreview, let snapshot = visibleSnapshot {
@@ -895,7 +881,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showContextMenu()
             return
         }
-        if quotaPanel.isVisible {
+        if quotaPanel?.isVisible == true {
             let point = NSEvent.mouseLocation
             if panelScreen?.frame.contains(point) != true, let clicked = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
                 showQuotaPanel(at: point, on: clicked)
@@ -908,7 +894,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showPopover() {
-        guard !quotaPanel.isVisible else { return }
+        guard quotaPanel?.isVisible != true else { return }
         let pointer = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? statusItem.button?.window?.screen else { return }
         showQuotaPanel(at: pointer, on: screen)
@@ -918,6 +904,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelScreen = screen
         panelAnchor = NSPoint(x: pointer.x, y: min(screen.frame.maxY - NSStatusBar.system.thickness, screen.visibleFrame.maxY) - 3)
         popoverController.availableHeight = min(900, panelAnchor.y - screen.visibleFrame.minY - 8)
+        if quotaPanel == nil {
+            quotaPanel = popoverController.makePanel()
+        }
+        guard let quotaPanel else { return }
         if !quotaPanel.isVisible {
             refreshCheckinUI()
             updatePanel(panelSnapshot())
@@ -969,15 +959,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func positionPanel(_ size: NSSize) {
         guard let frame = panelScreen?.visibleFrame else { return }
         let x = max(frame.minX, min(panelAnchor.x - size.width / 2, frame.maxX - size.width))
-        quotaPanel.setFrame(NSRect(x: x, y: panelAnchor.y - size.height, width: size.width, height: size.height), display: true)
+        quotaPanel?.setFrame(NSRect(x: x, y: panelAnchor.y - size.height, width: size.width, height: size.height), display: true)
     }
 
     func closePopover() {
         pendingMenuDismissal?.cancel()
         pendingMenuDismissal = nil
-        if QuotaMotion.reducesMotion { quotaPanel.animationBehavior = .none }
-        quotaPanel.orderOut(nil)
-        popoverController.setPanelVisible(false)
+        if let panel = quotaPanel {
+            quotaPanel = nil
+            popoverController.dismissPanel(panel)
+        }
         if let outsideGlobal { NSEvent.removeMonitor(outsideGlobal); self.outsideGlobal = nil }
         if let outsideLocal { NSEvent.removeMonitor(outsideLocal); self.outsideLocal = nil }
     }
@@ -1231,12 +1222,9 @@ final class PillView: NSView {
 /// NSTextField 仍缓存创建时的黑色。
 final class ThemedLabel: NSTextField {
     var roleColor: NSColor = .labelColor
-    var themeFont: (() -> NSFont)?
-    var tracking: CGFloat = 0 {
-        didSet { applyTracking() }
-    }
-    var textStroke: CGFloat = 0 {
-        didSet { applyTracking() }
+    // A font assignment alone does not replace the font in attributedStringValue.
+    var themeFont: (() -> NSFont)? {
+        didSet { refreshThemeFont() }
     }
     private var applyingTracking = false
 
@@ -1264,28 +1252,8 @@ final class ThemedLabel: NSTextField {
         paragraph.alignment = alignment
         paragraph.lineBreakMode = lineBreakMode
         if let font { value.addAttribute(.font, value: font, range: NSRange(location: 0, length: value.length)) }
-        if tracking != 0 { value.addAttribute(.kern, value: tracking, range: NSRange(location: 0, length: value.length)) }
-        if textStroke != 0 { value.addAttribute(.strokeWidth, value: textStroke, range: NSRange(location: 0, length: value.length)) }
         value.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: value.length))
         attributedStringValue = value
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // Smiley Sans ships only as an oblique face. Counter-skew the glyphs
-        // around the text baseline so the original theme reads upright.
-        guard Theme.design == .original,
-              font?.fontName == "SmileySans-Oblique",
-              let context = NSGraphicsContext.current?.cgContext else {
-            super.draw(dirtyRect)
-            return
-        }
-        let baseline = bounds.maxY - firstBaselineOffsetFromTop
-        context.saveGState()
-        context.translateBy(x: 0, y: baseline)
-        context.concatenate(CGAffineTransform(a: 1, b: 0, c: tan(3 * .pi / 180), d: 1, tx: 0, ty: 0))
-        context.translateBy(x: 0, y: -baseline)
-        super.draw(dirtyRect)
-        context.restoreGState()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1310,13 +1278,9 @@ func label(
     monospaced: Bool = false
 ) -> ThemedLabel {
     let label = ThemedLabel(labelWithString: text)
-    label.themeFont = {
-        monospaced
-            ? .monospacedDigitSystemFont(ofSize: size, weight: weight)
-            : Theme.bodyFont(size: size, weight: weight)
-    }
-    label.tracking = Theme.design == .original ? 0.2 : 0
-    label.refreshThemeFont()
+    label.font = monospaced
+        ? .monospacedDigitSystemFont(ofSize:size,weight:weight)
+        : Theme.bodyFont(size:size,weight:weight)
     label.roleColor = color
     label.textColor = color.resolvedForAppearance()
     label.lineBreakMode = .byTruncatingTail

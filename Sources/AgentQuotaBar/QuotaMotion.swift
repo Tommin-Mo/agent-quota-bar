@@ -74,14 +74,14 @@ enum QuotaMotion {
 
     /// Reflow siblings from their previous visual position without animating
     /// Auto Layout or delaying a new target frame.
-    static func shift(_ view: NSView, by distance: CGFloat) {
+    static func shift(_ view: NSView, by distance: CGFloat, duration: TimeInterval = layout) {
         let key = "aqb.reflow"
         guard abs(distance) > 0.5, let layer = target(view, key: key) else { return }
         let slide = CABasicAnimation(keyPath: "position.y")
         let residual = (layer.presentation()?.position.y ?? layer.position.y) - layer.position.y
         slide.fromValue = layer.position.y + distance + (layer.animation(forKey: key) == nil ? 0 : residual)
         slide.toValue = layer.position.y
-        slide.duration = layout
+        slide.duration = duration
         slide.timingFunction = enterEase
         play(slide, on: layer, key: key)
     }

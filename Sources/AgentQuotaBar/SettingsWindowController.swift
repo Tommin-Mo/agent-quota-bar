@@ -569,7 +569,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         wrap.designLayout = { [weak section] _ in
             section?.spacing = 8
             caption.applyRole(Theme.text)
-            caption.font = Theme.headingFont(size: 15, weight: .semibold)
+            caption.themeFont = { Theme.headingFont(size: 15, weight: .semibold) }
         }
         return wrap
     }
@@ -1555,9 +1555,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let avatar = ProviderMarkView(provider: id, size: 24)
         let nameSize: CGFloat = 14
         let name = label(style.shortName, size: nameSize, weight: .semibold)
-        name.font = Theme.providerFont(size: nameSize, weight: .semibold)
         name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
-        name.textStroke = Theme.design == .original ? -2.5 : 0
 
         let dot = ThemedSurfaceView()
         dot.wantsLayer = true
@@ -2189,7 +2187,7 @@ final class AccountManagerWindowController: NSWindowController {
         window.contentView = container
 
         accountTitle.stringValue = providerName + " 账户"
-        accountTitle.font = Theme.headingFont(size: 22, weight: .bold)
+        accountTitle.themeFont = { Theme.headingFont(size: 22, weight: .bold) }
         let header = NSStackView(views: [ProviderMarkView(provider: provider, size: 28), accountTitle, NSView()])
         header.alignment = .centerY
         header.spacing = 12

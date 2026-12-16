@@ -160,20 +160,20 @@ extension ProviderStatus {
         return "缓存 · " + (time ?? "上次成功读取")
     }
 
+    var subscriptionDateText: String? {
+        guard let raw = subscriptionUntil, let date = ISO8601DateFormatter.flexible.date(from:raw)
+                ?? ISO8601DateFormatter().date(from:raw) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier:"zh_CN")
+        formatter.dateFormat = "M/d"
+        return formatter.string(from:date)
+    }
+
     var quotaSubtitle: String {
         if status == "error" {
             return error ?? detail ?? "查询失败"
         }
-        if let raw = subscriptionUntil,
-           let date = ISO8601DateFormatter.flexible.date(from: raw)
-            ?? ISO8601DateFormatter().date(from: raw) {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "zh_CN")
-            formatter.dateFormat = "M/d"
-            // 面板行宽有限，显示完整日期即可；自动续费保留在 tooltip/详情里，
-            // 避免出现 "订阅 · 12/23 到期 · 自..." 这种被截断的文案。
-            return "订阅 · \(formatter.string(from: date)) 到期"
-        }
+        if let date = subscriptionDateText { return "订阅 · \(date) 到期" }
         if case .currency = unit { return "API 余额（按量计费）" }
         if id == "doubao", let detail, !detail.isEmpty { return detail }
         if case .points = unit { return "" }

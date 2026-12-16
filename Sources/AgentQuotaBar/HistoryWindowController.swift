@@ -105,9 +105,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         for item in [masthead, monthCard, dayCard, tokenCard] { root.addSubview(item) }
 
         let mark = symbol("calendar", color: Theme.accent, size: 18)
-        heading.themeFont = { Theme.headingFont(size: 20, weight: .semibold) }
-        heading.font = Theme.headingFont(size: 20, weight: .semibold)
-        heading.refreshTracking()
+        heading.themeFont = { Theme.headingFont(size: 21, weight: .semibold) }
         heading.textColor = Theme.text
         let titleRow = row([mark, heading], spacing: 9)
         let statDivider = ThemedSurfaceView()
@@ -241,8 +239,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             dayCard.trailingAnchor.constraint(equalTo: masthead.trailingAnchor)]
         NSLayoutConstraint.activate(calendarFirst)
         root.designLayout = { [weak self] _ in
-            self?.heading.font = Theme.headingFont(size: 21, weight: .semibold)
-            self?.heading.refreshTracking()
+            self?.heading.refreshThemeFont()
         }
         NSLayoutConstraint.activate([
             masthead.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),

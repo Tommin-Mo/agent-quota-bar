@@ -18,18 +18,6 @@ enum DesignTheme: String, CaseIterable {
 enum Theme {
     static var design = DesignTheme.original
 
-    private static func wenKaiFont(size: CGFloat, bold: Bool = false, mono: Bool = false) -> NSFont? {
-        let names = mono
-            ? (bold ? ["LXGWWenKaiMono-Bold", "LXGWWenKaiMono-Regular"]
-                    : ["LXGWWenKaiMono-Regular", "LXGWWenKaiMono-Light"])
-            : (bold ? ["LXGWWenKai-Bold", "LXGWWenKai-Regular"]
-                    : ["LXGWWenKai-Regular", "LXGWWenKai-Light"])
-        for name in names {
-            if let font = NSFont(name: name, size: size) { return font }
-        }
-        return nil
-    }
-
     static var cardRadius: CGFloat {
         switch design {
         case .original: return 10
@@ -44,35 +32,29 @@ enum Theme {
     }
 
     static func headingFont(for design: DesignTheme, size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        switch design {
-        case .claude:
-            return NSFont(name: "Poppins-SemiBold", size: size) ?? NSFont(name: "Arial-BoldMT", size: size) ?? .systemFont(ofSize: size, weight: weight)
-        case .ink:
-            return NSFont(name: "Songti SC Bold", size: size) ?? NSFont(name: "STSongti-SC-Bold", size: size) ?? .systemFont(ofSize: size, weight: weight)
-        case .glass:
-            return .systemFont(ofSize: size, weight: weight)
-        case .original:
-            return wenKaiFont(size: size, bold: weight == .bold || weight == .semibold)
-                ?? .systemFont(ofSize: size, weight: weight)
+        if design == .ink || design == .claude {
+            return NSFont(name:"Songti SC Bold",size:size) ?? NSFont(name:"STSongti-SC-Bold",size:size)
+                ?? .systemFont(ofSize:size,weight:weight)
         }
+        return .systemFont(ofSize:size,weight:weight)
     }
 
+    // Resolve the same role in the overview, compact layout and settings.
     static func providerFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        if design == .claude { return NSFont(name: "Lora-Medium", size: size) ?? NSFont(name: "Georgia", size: size) ?? .systemFont(ofSize: size, weight: weight) }
-        return headingFont(size: size, weight: weight)
+        if design == .claude, let serif = NSFont(name:"Georgia",size:size) { return serif }
+        return .systemFont(ofSize:size,weight:weight)
     }
 
     static func bodyFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        if design == .claude && size >= 14 && weight == .regular { return providerFont(size: size, weight: weight) }
-        return .systemFont(ofSize: size, weight: weight)
+        .systemFont(ofSize:size,weight:weight)
     }
 
     static func metadataFont(size: CGFloat) -> NSFont {
-        .systemFont(ofSize: size, weight: .medium)
+        bodyFont(size:size,weight:.medium)
     }
 
     static func valueFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
-        .monospacedDigitSystemFont(ofSize: size, weight: weight)
+        providerFont(size:size,weight:weight)
     }
 
     static var providerNameSize: CGFloat {
@@ -138,7 +120,10 @@ enum Theme {
             periods.selectedSegmentBezelColor = segmentTint
             periods.needsLayout = true
         }
-        if let label = node as? ThemedLabel { label.applyRole(label.roleColor) }
+        if let label = node as? ThemedLabel {
+            if label.themeFont != nil { label.refreshThemeFont() }
+            label.applyRole(label.roleColor)
+        }
         if let label = node as? ThemedWrappingLabel { label.textColor = label.roleColor.resolvedForAppearance() }
         if let toggle = node as? AccentSwitch { toggle.needsLayout = true }
         node.needsDisplay = true

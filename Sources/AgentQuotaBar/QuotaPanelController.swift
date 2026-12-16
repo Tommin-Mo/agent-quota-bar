@@ -6,6 +6,7 @@ final class QuotaPanelController: NSViewController {
     private let service: QuotaService
     private var overview: QuotaOverview?
     private var details: NSView?
+    private var overflow: NSScrollView?
     private var inspected: ProviderStatus?
     private var last: QuotaSnapshot?
     private var error: String?
@@ -35,8 +36,37 @@ final class QuotaPanelController: NSViewController {
             guard let self, let panel = self.overview, panel.dark != Theme.isDark() else { return }
             self.refreshAppearance()
         }
+        root.wantsLayer = true
+        root.layer?.cornerRadius = 18
+        root.layer?.masksToBounds = true
         view = root
         preferredContentSize = view.frame.size
+    }
+
+    // Reusing an ordered-out panel caused a large graphics allocation on its second show.
+    // Keep the controller (including paging state), but scope the window to one presentation.
+    func makePanel() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.level = .popUpMenu
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.contentViewController = self
+        return panel
+    }
+
+    func dismissPanel(_ panel: NSPanel) {
+        if QuotaMotion.reducesMotion { panel.animationBehavior = .none }
+        panel.orderOut(nil)
+        setPanelVisible(false)
+        panel.contentViewController = nil
+        panel.close()
     }
 
     private func resize(_ size:NSSize) {
@@ -81,7 +111,8 @@ final class QuotaPanelController: NSViewController {
         offline = isOffline
         let providers = last.map(compact.orderedProviders) ?? []
         if !force, let overview, overview.design == Theme.design, overview.dark == Theme.isDark(),
-           overview.frame.height <= availableHeight, overview.matches(providers) {
+           overview.collapsedHeight <= availableHeight, overview.updateReadings(providers) {
+            if details != nil { fitOverview(overview) }
             overview.updateStamp(last?.updatedDate,offline:isOffline,error:error,refreshing:isRefreshing)
             if let id = inspected?.id, let provider = providers.first(where:{ $0.id == id }),
                inspected != provider {
@@ -124,68 +155,120 @@ final class QuotaPanelController: NSViewController {
         else if let provider = last?.provider(withID:id) { inspect(provider) }
     }
 
-    func inspect(_ p:ProviderStatus) {
-        guard let overview else { return }
-        closeDetails()
-        inspected = p
-        let backdrop = NSButton(title:"",target:self,action:#selector(dismissInspector))
-        backdrop.frame = view.bounds
-        backdrop.isBordered = false
-        backdrop.wantsLayer = true
-        backdrop.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
-        backdrop.setAccessibilityLabel("关闭详情")
-        let row = ProviderRowView(provider:p,expanded:true,inspecting:true,onToggle:{ [weak self] in self?.dismissInspector() },
-            todaySpent:UsageTracker.shared.todaySpent(for:p.id,identity:p.identity),
-            checkinDone:CheckinService.result(for:p.id,in:service.config) == "已签到",
-            checkinStreak:service.config.int("checkin.workbuddyStreak",default:0),
-            costText:compact.resolvedCostText(for:p),
-            onConfigure:{ [weak self] in self?.compact.onConfigure?(p.id) },
-            onCheckin:{ [weak self] in self?.compact.onCheckin?() },
-            onStatus:{ [weak self] in self?.compact.openServiceStatus(p.id) })
-        row.showsSeparator = false
-        let content = NSView()
-        content.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:10),
-            row.topAnchor.constraint(equalTo:content.topAnchor,constant:6),
-            row.widthAnchor.constraint(equalToConstant:344),
-            row.bottomAnchor.constraint(equalTo:content.bottomAnchor,constant:-6)
-        ])
-        let height = ceil(content.fittingSize.height)
-        content.setFrameSize(NSSize(width:364,height:height))
-        let surface = ThemedSurfaceView(frame:NSRect(x:8,y:8,width:364,height:min(view.bounds.height-16,height)))
-        surface.wantsLayer = true
-        surface.layer?.cornerRadius = 14
-        surface.layer?.masksToBounds = true
-        surface.surfaceColor = Theme.surface
-        if height > surface.bounds.height {
-            let scroll = NSScrollView(frame:surface.bounds)
-            scroll.drawsBackground = false
-            scroll.hasVerticalScroller = true
-            scroll.scrollerStyle = .overlay
-            scroll.documentView = content
-            surface.addSubview(scroll)
-            content.scroll(NSPoint(x:0,y:height-scroll.contentSize.height))
-        } else { surface.addSubview(content) }
-        let layer = NSView(frame:view.bounds)
-        layer.addSubview(backdrop)
-        layer.addSubview(surface)
-        view.addSubview(layer)
-        overview.setAccessibilityHidden(true)
-        details = layer
-        view.window?.makeFirstResponder(row.toggleButton)
-        QuotaMotion.reveal(surface,duration:QuotaMotion.standard,offset:6)
+    // Legacy snapshots have no cost field. Never run the SQLite helper on the
+    // main thread or make an empty disclosure while waiting for it.
+    private var displayedLines: [String] = []
+    private var localCost: String?
+    private var loadingCost = false
+    func overviewCost(for p: ProviderStatus) -> String? {
+        if p.cost != nil || compact.providerCostTextProvider != nil { return compact.resolvedCostText(for:p) }
+        guard p.id == CostStore.openCodeProviderID, p.isUsable,
+              service.config.bool("providers.opencode.costEnabled",default:true),
+              CostStore.shared.databaseAvailable() else { return nil }
+        if !loadingCost {
+            loadingCost = true
+            DispatchQueue.global(qos:.utility).async { [weak self] in
+                let result = CostStore.shared.summaryText(for:p)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    defer { self.loadingCost = false }
+                    guard result != self.localCost else { return }
+                    self.localCost = result
+                    guard let overview = self.overview,
+                          let tile = overview.tiles.first(where:{ $0.item.provider.id == p.id }),
+                          tile.item.provider.cost == nil else { return }
+                    overview.configure(tile)
+                    if self.inspected?.id == p.id { self.inspect(tile.item.provider) }
+                }
+            }
+        }
+        return localCost
     }
 
-    @objc private func dismissInspector() { closeDetails() }
+    private func showDetailsContent(_ tile: QuotaTile, in overview: QuotaOverview, updating: Bool) {
+        let p = tile.item.provider
+        guard !tile.extraLines.isEmpty else {
+            if updating { closeDetails() }
+            return
+        }
+        let unchanged = updating && displayedLines == tile.extraLines && inspected?.status == p.status
+        inspected = p
+        if unchanged { return }
+        displayedLines = tile.extraLines
+        let stack = NSStackView()
+        stack.identifier = .init("quota-supplement")
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top:0,left:0,bottom:12,right:0)
+        let inset: CGFloat = overview.design == .claude ? 20 : overview.design == .glass ? 47 : 56
+        let width = tile.frame.width-inset-(overview.design == .glass ? 11 : 20)
+        for line in tile.extraLines {
+            let field = wrappingLabel(line,size:12,color:Theme.secondary,width:width)
+            stack.addArrangedSubview(field)
+            field.widthAnchor.constraint(equalToConstant:width).isActive = true
+        }
+        if p.status == "error" || p.status == "unconfigured" {
+            if p.id == "doubao", p.error?.contains("屏幕录制") == true {
+                stack.addArrangedSubview(NSStackView(views:[
+                    ClosureButton(title:"读取权限…",onTap:DoubaoQuota.openPermissions),
+                    ClosureButton(title:"重启 App",onTap:DoubaoQuota.relaunch)
+                ]))
+            } else if let info = ProviderRegistry.provider(withID:p.id) {
+                stack.addArrangedSubview(ClosureButton(title:info.supportsMultipleAccounts ? "账户管理" : "配置") { [weak self] in
+                    self?.compact.onConfigure?(p.id)
+                })
+            }
+        }
+        let height = ceil(stack.fittingSize.height)
+        stack.frame = NSRect(x:tile.frame.minX+inset,y:tile.detailTop,width:width,height:height)
+        details?.removeFromSuperview()
+        overview.setDetailHeight(height,for:tile,animated:!updating)
+        overview.addSubview(stack)
+        details = stack
+        fitOverview(overview)
+        if !updating { QuotaMotion.reveal(stack,offset:-4,initial:0) }
+    }
+
+    private func inspect(_ p:ProviderStatus) {
+        guard let overview, let tile = overview.tiles.first(where: { $0.item.provider.id == p.id }) else { return }
+        let updating = inspected?.id == p.id
+        if !updating && tile.extraLines.isEmpty { return }
+        if !updating { closeDetails() }
+        showDetailsContent(tile,in:overview,updating:updating)
+    }
+
+    private func fitOverview(_ overview: QuotaOverview) {
+        let size = NSSize(width:overview.frame.width,height:min(availableHeight,overview.frame.height))
+        if view.frame.size != size { resize(size) }
+        if overview.frame.height > size.height {
+            if let overflow {
+                overflow.frame = view.bounds
+            } else {
+                let scroll = NSScrollView(frame:view.bounds)
+                scroll.drawsBackground = false
+                scroll.scrollerStyle = .overlay
+                scroll.hasVerticalScroller = true
+                scroll.documentView = overview
+                view.addSubview(scroll)
+                overflow = scroll
+            }
+        } else if let overflow {
+            overflow.documentView = nil
+            overflow.removeFromSuperview()
+            self.overflow = nil
+            view.addSubview(overview)
+        }
+    }
 
     @discardableResult func closeDetails() -> Bool {
         guard let details else { return false }
         details.removeFromSuperview()
         self.details = nil
-        overview?.setAccessibilityHidden(false)
-        if let tile = overview?.tiles.first(where:{ $0.item.provider.id == inspected?.id }) {
-            view.window?.makeFirstResponder(tile)
+        displayedLines = []
+        if let overview, let tile = overview.tiles.first(where:{ $0.item.provider.id == inspected?.id }) {
+            overview.setDetailHeight(nil,for:tile,animated:visible)
+            fitOverview(overview)
         }
         inspected = nil
         return true

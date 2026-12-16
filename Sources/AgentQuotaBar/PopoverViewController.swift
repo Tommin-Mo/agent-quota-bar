@@ -104,13 +104,9 @@ final class QuotaPopoverViewController: NSViewController {
 
         titleLabel.stringValue = "额度概览"
         titleLabel.themeFont = { Theme.headingFont(size: Theme.design == .claude ? 25 : 19, weight: .bold) }
-        titleLabel.tracking = Theme.design == .original ? 0.2 : 0
-        titleLabel.refreshThemeFont()
         titleLabel.textColor = Theme.text
 
         subtitleLabel.themeFont = { Theme.bodyFont(size: 11, weight: .regular) }
-        subtitleLabel.tracking = Theme.design == .original ? 0.2 : 0
-        subtitleLabel.refreshThemeFont()
         subtitleLabel.textColor = Theme.secondary
         subtitleLabel.isHidden = true
         subtitleLabel.lineBreakMode = .byTruncatingTail
@@ -277,7 +273,6 @@ final class QuotaPopoverViewController: NSViewController {
         headerInset?.constant = 2
         updateListSurface()
         Theme.refreshViews(view)
-        titleLabel.font = Theme.headingFont(size: Theme.design == .claude ? 25 : 19, weight: .bold)
         root.surfaceColor = Theme.design == .original ? Theme.surface : Theme.background
         titleLabel.textColor = Theme.text
         subtitleLabel.textColor = Theme.secondary
@@ -851,12 +846,10 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         didSet { separator.isHidden = !showsSeparator }
     }
 
-    private let inspecting: Bool
 
     init(
         provider: ProviderStatus,
         expanded: Bool = false,
-        inspecting: Bool = false,
         onToggle: @escaping () -> Void = {},
         todaySpent: Double?,
         checkinDone: Bool,
@@ -867,7 +860,6 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         onStatus: (() -> Void)? = nil,
         animateValue: Bool = false
     ) {
-        self.inspecting = inspecting
         self.onToggle = onToggle
         self.providerID = provider.id
         self.provider = provider
@@ -906,9 +898,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
 
         let nameSize = Theme.providerNameSize
         let name = label(style.shortName, size: nameSize, weight: .semibold)
-        name.font = Theme.providerFont(size: nameSize, weight: .semibold)
         name.themeFont = { Theme.providerFont(size: nameSize, weight: .semibold) }
-        name.textStroke = Theme.design == .original ? -2.5 : 0
         let statusDot = StatusDotView()
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.widthAnchor.constraint(equalToConstant: 6).isActive = true
@@ -1006,9 +996,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         let value = label(headline.map(provider.valueText) ?? provider.displayPrimaryValue, size: valueSize, weight: .semibold, color: ink, monospaced: false)
         value.alignment = .right
         value.setContentCompressionResistancePriority(.required, for: .horizontal)
-        value.refreshTracking()
         value.identifier = NSUserInterfaceItemIdentifier("primary-quota")
-        value.font = Theme.valueFont(size: valueSize, weight: .semibold)
         value.themeFont = { Theme.valueFont(size: valueSize, weight: .semibold) }
         primaryValueLabel = value
         pendingValueSettle = animateValue
@@ -1047,13 +1035,14 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
 
         var captions: [String] = []
         if headline?.kind != "percent", let unit = provider.unitSuffix { captions.append(unit) }
-        if let headline, headline.kind == "percent", inspecting || (headline.usedPercent ?? 0) > 0, let reset = headline.detail, !reset.isEmpty {
+        if let headline, headline.kind == "percent", (headline.usedPercent ?? 0) > 0, let reset = headline.detail, !reset.isEmpty {
             // "已用尽" is already on the left and 0% is already red; keep the
             // right caption to the one thing it adds: when the window resets.
-            captions.append(reset.replacingOccurrences(of: "已达上限 · ", with: ""))
+            if let reminder = QuotaReset(headline) { captions.append("重置  " + reminder.short) }
+            else { captions.append(reset.replacingOccurrences(of: "已达上限 · ", with: "")) }
         }
-        if let spent = valueCaption(provider, todaySpent: todaySpent) { captions.append(spent) }
-        else if provider.id == "deepseek", let detail = compactDetail(provider.creditMetric?.detail ?? provider.metrics.first(where: { $0.kind == "text" })?.detail) {
+        if let spent = Self.valueCaption(provider, todaySpent: todaySpent) { captions.append(spent) }
+        else if provider.id == "deepseek", let detail = Self.compactDetail(provider.creditMetric?.detail ?? provider.metrics.first(where: { $0.kind == "text" })?.detail) {
             captions.append(detail)
         }
 
@@ -1067,7 +1056,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         toggleButton.action = #selector(toggleDetails)
         toggleButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
         toggleButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        let canExpand = inspecting || provider.hasExpandableDetails
+        let canExpand = provider.hasExpandableDetails
         toggleButton.contentTintColor = Theme.accent
         let header = summaryHeader
         let metricColumn = NSStackView(views: [valueRow])
@@ -1077,11 +1066,10 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         var captionField: NSTextField?
         if !captions.isEmpty {
             let field = label(captions.joined(separator: " · "), size: Theme.metadataSize, weight: .semibold, color: Theme.secondary)
-            field.font = Theme.metadataFont(size: Theme.metadataSize)
             field.themeFont = { Theme.metadataFont(size: Theme.metadataSize) }
             field.alignment = .right
-            field.refreshTracking()
-            field.toolTip = field.stringValue
+            field.toolTip = headline.flatMap(QuotaReset.init)?.full ?? field.stringValue
+            field.setAccessibilityLabel(field.toolTip)
             field.lineBreakMode = .byTruncatingTail
             field.maximumNumberOfLines = 1
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1134,12 +1122,12 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         }
 
 
-        if canExpand, let credit = provider.creditMetric, !inspecting || headline?.kind != "credit" {
+        if canExpand, let credit = provider.creditMetric {
             let title = credit.currency?.isEmpty == false ? "账户余额" : "积分余额"
             let value = provider.valueText(credit) + (credit.currency?.isEmpty == false ? "" : " 积分")
             detail.addArrangedSubview(detailMetricRow(title: title, value: value))
         }
-        if inspecting {
+        if canExpand {
             for metric in provider.metrics where metric.kind == "percent" && metric.remainingPercent == nil {
                 detail.addArrangedSubview(detailMetricRow(title: metric.label, value: "未知"))
             }
@@ -1151,7 +1139,9 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         for metric in canExpand ? percentMetrics : [] where metric.id != headline?.id {
             guard let remaining = metric.remainingPercent else { continue }
             let title = label(metric.label, size: 12, weight: .semibold)
-            let reset = label(metric.detail ?? "", size: 11, color: Theme.secondary)
+            let hint = QuotaReset(metric).map { "重置  " + $0.short } ?? metric.detail ?? ""
+            let reset = label(hint, size: 11, weight:.medium, color: Theme.secondary)
+            reset.setAccessibilityLabel(metric.detail)
             title.lineBreakMode = .byTruncatingTail
             title.toolTip = metric.label
             title.widthAnchor.constraint(lessThanOrEqualToConstant: 106).isActive = true
@@ -1187,7 +1177,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         }
 
         if canExpand, !["deepseek", "trae", "workbuddy"].contains(provider.id),
-           let supporting = compactDetail(
+           let supporting = Self.compactDetail(
                     provider.metrics.first(where: { $0.kind == "credit" })?.detail
                     ?? provider.metrics.first(where: { $0.kind == "text" })?.detail
                   ) {
@@ -1205,7 +1195,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
             actionRow.spacing = 8
 
             let message = provider.status == "error"
-                ? errorHint(for: provider)
+                ? Self.errorHint(for: provider)
                 : (provider.error ?? provider.detail ?? "请先完成接入")
             let messageLabel = wrappingLabel(
                 message,
@@ -1305,7 +1295,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
     }
 
     func setExpanded(_ expanded: Bool, animated: Bool) {
-        guard expanded != isExpanded, inspecting || provider.hasExpandableDetails else { return }
+        guard expanded != isExpanded, provider.hasExpandableDetails else { return }
         isExpanded = expanded
         if Theme.design == .glass { applyBackground() }
         toggleButton.image = NSImage(systemSymbolName: expanded ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
@@ -1393,7 +1383,7 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
     }
 
     /// 去掉 “赠金 ¥0.00 ·” 这类没有参考价值的零值片段，避免底部一行被零占据。
-    private func compactDetail(_ text: String?) -> String? {
+    static func compactDetail(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         let parts = text
             .split(separator: "·")
@@ -1410,19 +1400,19 @@ final class ProviderRowView: NSView, NSGestureRecognizerDelegate {
         provider.riskScore == 0
     }
 
-    private func errorSummary(for provider: ProviderStatus) -> String {
+    private static func errorSummary(for provider: ProviderStatus) -> String {
         ProviderErrorText.summary(provider.error)
     }
 
-    private func errorHint(for provider: ProviderStatus) -> String {
+    static func errorHint(for provider: ProviderStatus) -> String {
         if provider.id == "doubao", let reason = provider.error {
             return reason.contains("屏幕录制") ? "请授权屏幕录制后重启" : reason
         }
-        let summary = errorSummary(for: provider)
+        let summary = Self.errorSummary(for: provider)
         return summary + " · " + ProviderErrorText.hint(for: summary)
     }
 
-    private func valueCaption(_ provider: ProviderStatus, todaySpent: Double?) -> String? {
+    static func valueCaption(_ provider: ProviderStatus, todaySpent: Double?) -> String? {
         guard provider.metrics.contains(where: { $0.kind == "credit" }),
               let spent = todaySpent, spent > 0.0001 else { return nil }
         if case .currency = provider.unit {
