@@ -1,8 +1,18 @@
-# 1.0.0 build 83 发布核验
+# 1.0.0 发布核验
+
+## Build 84 · 应用图标
+
+应用、设置中的「运行与关于」、桌面小组件和浏览器扩展统一使用绿色余量环。菜单栏有服务时保留服务标志与实时读数。没有可显示服务时使用应用图标，图标圆环本身不代表账户实时余量。
+
+- 检查 macOS 图标包的 10 个规格，核对安装包、系统返回的图标和运行进程。实机打开设置查看图标与版本，空菜单栏状态使用无账户的隔离实例验证。
+- 小组件采用 SwiftUI 离屏渲染，扩展弹窗使用离线样本。未在用户桌面添加组件或在浏览器安装扩展。
+- Rust 发布测试含大样本 327 项、原生窗口测试工具 8 项、Node 测试 43 项及小组件时效检查通过。安装和回滚演练通过，混入其他图标后重新签名的小组件被安装器拒绝。
+
+## Build 83 · Rust 主程序
 
 主程序通过 [objc2 的 AppKit 绑定](https://docs.rs/objc2-app-kit/latest/objc2_app_kit/)运行原生菜单栏、窗口和控件。CLI、网络请求、历史、设置、提醒、登录项与任务调度由 Rust 实现。桌面小组件使用 [WidgetKit 的 SwiftUI 视图](https://developer.apple.com/documentation/widgetkit/swiftui-views)，浏览器扩展保留网页外壳。Trae、WorkBuddy 复用已登录客户端时仍有兼容子进程。应用不内置 Node 或 Electron。
 
-## 本机构建
+### 本机构建
 
 macOS 27.3.1 arm64。部署目标 14.0。工具链与所有依赖锁定文件见 [打包说明](../rust/Packaging.md)。安装包为当前 Mac 架构的本地 ad-hoc 签名。没有在 Intel、macOS 14 或另一台 Mac 上做安装验收。
 
@@ -27,7 +37,7 @@ cargo test --manifest-path rust/tests-mac/Cargo.toml --offline --locked
 | 数据 | 比对迁移前完整日记录。按同一组文件断点独立核对本机总量、输入、缓存与输出 | 不把未覆盖的设备或来源当成零用量。历史服务余额取末次有效采样，累计消耗注明跨账户和下界 |
 | 安装 | 干净目录重建、资源核对、验签、模拟覆盖失败后恢复并验签。安装前后比对六份数据，核对两个任务均使用当前版本 | 备份及回滚说明见[打包说明](../rust/Packaging.md)。旧包清理后仅能从 Git 版本重新构建，不能用旧配置覆盖新的签到记录 |
 
-## 窗口与内存
+### 窗口与内存
 
 用[独立测试程序](../rust/tests-mac/README.md)操作已安装的进程。下表测的是辅助功能动作发出到窗口可见的时间，不含查找目标的时间。首帧和帧率需另测，参考 [Apple 的响应性指南](https://developer.apple.com/documentation/xcode/improving-app-responsiveness)。
 
@@ -43,7 +53,7 @@ cargo test --manifest-path rust/tests-mac/Cargo.toml --offline --locked
 - 关窗后另采样 73.6 秒，包含一次后台刷新。主程序末次物理占用 26.78 MiB，同一时刻 RSS 为 33.30 MiB。期间包含子进程的合计峰值为 46.99 MiB。物理占用以 `phys_footprint` 计，RSS 包含的映射页等会随系统回收而改变。30 MiB 只作关窗后的目标。
 - 数据与硬件、采样时点和网络有关。用户截图、真实用量明细、原始日志、登录配置和备份不进仓库。
 
-## 故障回归
+### 故障回归
 
 | 场景 | 必须保持的行为 |
 | --- | --- |

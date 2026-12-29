@@ -10,6 +10,22 @@ const root = path.join(__dirname, '..');
 const extension = fs.readFileSync(path.join(root, 'browser-extension/popup.js'), 'utf8');
 const swiftbar = path.join(root, 'scripts/agent-quota.swiftbar.js');
 
+test('extension icons match their declared sizes and the widget artwork', () => {
+  const dir = path.join(root, 'browser-extension');
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  for (const icons of [manifest.icons, manifest.action.default_icon]) {
+    assert.ok(icons[16] && icons[32]);
+    for (const [size, file] of Object.entries(icons)) {
+      const png = fs.readFileSync(path.join(dir, file));
+      assert.equal(png.toString('hex', 0, 8), '89504e470d0a1a0a');
+      assert.equal(png.readUInt32BE(16), Number(size), file);
+      assert.equal(png.readUInt32BE(20), Number(size), file);
+    }
+  }
+  assert.deepEqual(fs.readFileSync(path.join(dir, manifest.icons[128])),
+    fs.readFileSync(path.join(root, 'Resources/AppIcon.png')));
+});
+
 test('browser popup distinguishes transport failure, unreadable data, empty and recovery', async () => {
   const list = { appendChild() {} };
   const clock = {};

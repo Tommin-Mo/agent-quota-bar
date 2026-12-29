@@ -1,4 +1,4 @@
-# AgentQuotaBar 浏览器扩展
+# <img src="icons/128.png" width="40" height="40" align="middle" alt=""> AgentQuotaBar 浏览器扩展
 
 1. 构建或安装 Rust 正式包。在仓库根目录运行 `./scripts/quota server`，保持前台进程运行。
 2. 在 Chrome 的 `chrome://extensions` 启用开发者模式，选择“加载已解压的扩展程序”，打开此目录。

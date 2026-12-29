@@ -1031,7 +1031,7 @@ impl Settings {
             "自动备份",
             "端点连通性",
             "安装诊断",
-            "图标来源",
+            "服务与界面图标",
         ]
         .into_iter()
         .enumerate()
@@ -1040,7 +1040,13 @@ impl Settings {
             if i > 0 {
                 divider(c, r.y);
             }
-            title(c, r, label);
+            if i == 0 {
+                c.paint
+                    .push(Paint::AppIcon(rect(r.x, r.mid_y() - 16., 32., 32.)));
+                title(c, r.with_x(r.x + 40.), label);
+            } else {
+                title(c, r, label);
+            }
             let summary = |c: &mut Scene, s: &str, act: Action, title: &str| {
                 c.label_right(rect(L + 157., r.y, R - L - 171. - BTN, r.h), s);
                 c.button(right(r, BTN), title, act, false);

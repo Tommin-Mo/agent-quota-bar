@@ -87,6 +87,7 @@ verify_release() {
             ./Resources/ClientCompatibility/collector.js|./Resources/ClientCompatibility/trae-crypto.js) ;;
             ./Resources/ClientCompatibility/workbuddy-key/main.js|./Resources/ClientCompatibility/workbuddy-key/package.json) ;;
             ./PlugIns/AgentQuotaWidget.appex/Contents/Info.plist|./PlugIns/AgentQuotaWidget.appex/Contents/MacOS/AgentQuotaWidget|./PlugIns/AgentQuotaWidget.appex/Contents/_CodeSignature/CodeResources) ;;
+            ./PlugIns/AgentQuotaWidget.appex/Contents/Resources/AppIcon.png) ;;
             *) exit 1 ;;
         esac
     done || return 1
@@ -100,6 +101,7 @@ verify_release() {
     done
     if [ -e "$1/Contents/PlugIns" ]; then
         [ -x "$widget/MacOS/AgentQuotaWidget" ] || return 1
+        cmp -s "$widget/Resources/AppIcon.png" "$RUST/../Resources/AppIcon.png" || return 1
         [ "$(get_plist "$widget/Info.plist" CFBundleExecutable)" = AgentQuotaWidget ] || return 1
         [ "$(get_plist "$widget/Info.plist" CFBundleIdentifier)" = com.tommin.agentquotabar.widget ] || return 1
         for item in CFBundleVersion CFBundleShortVersionString LSMinimumSystemVersion; do

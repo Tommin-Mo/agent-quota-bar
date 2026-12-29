@@ -1,8 +1,8 @@
-# AgentQuotaBar
+# <img src="Resources/AppIcon.png" width="52" height="52" align="middle" alt=""> AgentQuotaBar
 
 在 Mac 菜单栏看 AI 工具还剩多少额度、什么时候重置。点开日历，对照每天的消耗、余额和这台 Mac 上的 Token 用量。
 
-**1.0.0 · build 83**　macOS 14+　·　Rust + AppKit　·　[从源码安装](#从源码安装)　·　[接入服务](#接入服务)　·　[用量历史](#用量历史)
+**1.0.0 · build 84**　macOS 14+　·　Rust + AppKit　·　[从源码安装](#从源码安装)　·　[接入服务](#接入服务)　·　[用量历史](#用量历史)
 
 <p align="center">
   <picture>

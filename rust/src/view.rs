@@ -276,6 +276,7 @@ pub enum Paint {
     Box(Rect, Color, f64),
     Frame(Rect, Color, f64, f64),
     Text(Rect, String, Face, f64, Color, Align),
+    AppIcon(Rect),
     Icon(Rect, String, Color),
     Mark(Rect, String, Color),
     Ring(Rect, Color, f64, f64),

@@ -3,7 +3,22 @@
   "name": "AgentQuotaBar",
   "version": "1.0.0",
   "description": "查看本机 AgentQuotaBar 的额度快照。",
-  "action": { "default_popup": "popup.html", "default_title": "AgentQuotaBar" },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AgentQuotaBar",
+    "default_icon": {
+      "16": "icons/16.png",
+      "24": "icons/24.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png"
+    }
+  },
   "host_permissions": ["http://127.0.0.1:17890/*"],
   "permissions": []
 }

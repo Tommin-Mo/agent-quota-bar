@@ -13,8 +13,8 @@
   }
   * { box-sizing: border-box; }
   body { width: 330px; margin: 0; padding: 12px; font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; color: var(--ink); background: var(--paper); }
-  h1 { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 0 10px; padding: 14px; border-radius: 10px; background: var(--forest); color: white; font-size: 18px; }
-  #time { font-size: 11px; font-weight: 500; color: var(--mint); font-variant-numeric: tabular-nums; }
+  h1 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 14px; border-radius: 10px; background: var(--forest); color: white; font-size: 18px; }
+  #time { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--mint); font-variant-numeric: tabular-nums; }
   #list { padding: 2px 12px; background: var(--surface); border-radius: 9px; }
   .row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 0; }
   .row + .row { border-top: 1px solid var(--line); }
@@ -25,7 +25,7 @@
 </style>
 </head>
 <body>
-<h1><span>额度概览</span><span id="time" class="muted"></span></h1>
+<h1><img src="icons/48.png" width="24" height="24" alt=""><span>额度概览</span><span id="time" class="muted"></span></h1>
 <div id="list"><p class="muted">正在连接本机服务…</p></div>
 <script src="popup.js"></script>
 </body>

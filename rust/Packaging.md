@@ -1,6 +1,6 @@
 # AgentQuotaBar 原生 Rust 打包
 
-macOS 14 及以上。主程序、后台采样和签到使用同一个 Rust 可执行文件。原生菜单栏应用的版本为 1.0.0，构建号 83，元数据在 [Info.plist](Resources/Info.plist)。生产标识为 `com.tommin.agentquotabar`。签名为本地 ad-hoc，未公证。
+macOS 14 及以上。主程序、后台采样和签到使用同一个 Rust 可执行文件。原生菜单栏应用的版本为 1.0.0，构建号 84，元数据在 [Info.plist](Resources/Info.plist)。生产标识为 `com.tommin.agentquotabar`。签名为本地 ad-hoc，未公证。
 
 ## 离线构建与测试
 

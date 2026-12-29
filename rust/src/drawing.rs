@@ -154,6 +154,12 @@ fn source(id: &str, mark: bool) -> Option<Retained<NSImage>> {
     };
     NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
 }
+// Draw the bundled color icon directly. Service marks use the tinting path below.
+pub fn app_icon(r: Rect) {
+    if let Some(img) = NSImage::imageNamed(&ns("AppIcon")) {
+        blit(&img, r);
+    }
+}
 pub fn blit(img: &NSImage, r: Rect) {
     // SAFETY: no untyped drawing hints, use the full source rectangle.
     unsafe {
@@ -247,6 +253,7 @@ impl Art {
                 Paint::Text(r, s, f, z, c, align) => {
                     write(*r, scene.theme.style, s, *f, *z, *c, *align)
                 }
+                Paint::AppIcon(r) => app_icon(*r),
                 Paint::Icon(r, id, c) => {
                     if !tools.is_some_and(|a| a.encloses(*r)) {
                         self.icon(*r, id, *c, false)

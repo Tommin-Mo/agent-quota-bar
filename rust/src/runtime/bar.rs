@@ -104,20 +104,16 @@ impl Bar {
         };
         let x = pad + logo + 2.5 * scale;
         let track = rect(x, 1.5 * scale, width, (1.25 * scale).max(1.));
-        let size = NSSize::new((x + width + pad).ceil(), h);
+        let empty = matches!(id, "quota" | "") && value.is_empty();
+        let size = NSSize::new(if empty { h } else { (x + width + pad).ceil() }, h);
         if self.key != key {
             let img = bitmap(size, false, || {
-                let area = rect(pad, (h - logo) / 2., logo, logo);
-                if id == "quota" || id.is_empty() {
-                    crate::drawing::Art::default().icon(
-                        area,
-                        "gauge.with.dots.needle.50percent",
-                        Color(0),
-                        false,
-                    );
-                } else {
-                    crate::drawing::Art::default().icon(area, id, Color(0), true);
+                if empty {
+                    crate::drawing::app_icon(rect(0., 0., h, h));
+                    return;
                 }
+                let area = rect(pad, (h - logo) / 2., logo, logo);
+                crate::drawing::Art::default().icon(area, id, Color(0), true);
                 if n.is_some() {
                     NSColor::blackColor()
                         .colorWithAlphaComponent(0.22)
@@ -136,7 +132,7 @@ impl Bar {
                     Align::Center,
                 );
             });
-            img.setTemplate(true);
+            img.setTemplate(!empty);
             self.button.setImage(Some(&img));
             self.key = key;
         }

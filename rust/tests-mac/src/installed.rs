@@ -6,13 +6,13 @@ use std::{ffi::c_void, path::Path, ptr};
 pub const BUNDLE: &str = "com.tommin.agentquotabar";
 const EXE: &str = "/Applications/AgentQuotaBar.app/Contents/MacOS/AgentQuotaBar";
 const ERR: &str =
-    "refused: expected the signed production Rust build 83 installed in /Applications";
+    "refused: expected the signed production Rust build 84 installed in /Applications";
 const EXPECTED: [(&str, &str); 5] = [
     ("CFBundleIdentifier", BUNDLE),
     ("CFBundleExecutable", "AgentQuotaBar"),
     ("AQBRuntime", "rust"),
     ("AQBBuildFlavor", "production"),
-    ("CFBundleVersion", "83"),
+    ("CFBundleVersion", "84"),
 ];
 
 type Raw = *const c_void;

@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import SwiftUI
 import WidgetKit
@@ -96,7 +97,13 @@ struct AgentQuotaWidgetView: View {
         let limit = family == .systemSmall ? 5 : 7
         let extra = max(entry.snapshot.providers.count - limit, 0)
         VStack(alignment: .leading, spacing: entry.snapshot.providers.count >= 6 ? 3 : 4) {
-            HStack {
+            HStack(spacing: 5) {
+                if let icon = NSImage(named: "AppIcon") {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                }
                 Text("额度概览")
                     .font(.headline)
                     .foregroundStyle(colorScheme == .dark ? Color(red: 134/255, green: 198/255, blue: 189/255) : Color(red: 11/255, green: 107/255, blue: 94/255))
