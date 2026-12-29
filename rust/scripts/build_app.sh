@@ -103,11 +103,11 @@ else
     # Existing Swift LaunchAgents still point to this name until their first
     # successful migration. It execs the same Rust worker, with no scheduler.
     install -m 755 "$RUST/Resources/checkin-background.sh" "$stage/Contents/Resources/checkin-background.sh"
-    # Keep the legacy adapters isolated, never bundle system credentials or
+    # Keep the installed client adapters isolated, never bundle system credentials or
     # arbitrary extra files from the collector directory.
     client="$stage/Contents/Resources/ClientCompatibility"
     mkdir -p "$client/workbuddy-key"
-    for file in collector.js local-agents.js trae-crypto.js workbuddy-key/main.js workbuddy-key/package.json; do
+    for file in collector.js trae-crypto.js workbuddy-key/main.js workbuddy-key/package.json; do
         src="$ROOT/collector/$file"
         [ -s "$src" ] && [ -f "$src" ] && [ ! -L "$src" ] || fail '缺少原版客户端适配文件'
         install -m 644 "$src" "$client/$file"

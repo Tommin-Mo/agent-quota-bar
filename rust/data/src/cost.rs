@@ -148,7 +148,16 @@ fn query(path: &Path, days: usize, now: DateTime<Local>) -> rusqlite::Result<Vec
         })
         .ok_or(rusqlite::Error::InvalidQuery)?;
     let mut found = false;
-    let mut rows = Vec::new();
+    // Old and new tables can coexist after an upgrade. Resolve precedence
+    // independently per date so today's reading is independent of the range.
+    // Never add two tables' totals for the same date.
+    let mut rows = std::collections::BTreeMap::<String, Value>::new();
+    let measured = |r: &Value| {
+        number(&r["cost"]).unwrap_or(0.) > 0.
+            || FIELDS
+                .iter()
+                .any(|f| r["tokens"][*f].as_i64().unwrap_or(0) > 0)
+    };
     for table in ["session_message", "message", "session_v2", "session"] {
         let cols = table_columns(&db, table)?;
         if !cols.contains("time_created") {
@@ -158,27 +167,36 @@ fn query(path: &Path, days: usize, now: DateTime<Local>) -> rusqlite::Result<Vec
             continue;
         }
         found = true;
-        rows = timeline(
+        for row in timeline(
             &db,
             table,
             &cols,
             from.timestamp_millis(),
             now.timestamp_millis(),
-        )?;
-        if rows.iter().any(|r| {
-            number(&r["cost"]).unwrap_or(0.) > 0.
-                || FIELDS
-                    .iter()
-                    .any(|f| r["tokens"][*f].as_i64().unwrap_or(0) > 0)
-                || r["sessions"].as_i64().unwrap_or(0) > 0
-        }) {
+        )? {
+            let day = text(&row["date"]);
+            if rows
+                .get(day)
+                .is_none_or(|old| !measured(old) && measured(&row))
+            {
+                rows.insert(day.to_owned(), row);
+            }
+        }
+        if rows.len() == days && rows.values().all(measured) {
             break;
         }
     }
     if !found {
         return Err(rusqlite::Error::InvalidQuery);
     }
-    Ok(calendar::keys(now.date_naive(),days).into_iter().map(|day|rows.iter().find(|r|r["date"]==day).cloned().unwrap_or_else(||json!({"date":day,"cost":0,"tokens":tokens(&Value::Null),"sessions":0,"models":[]}))).collect())
+    Ok(calendar::keys(now.date_naive(), days)
+        .into_iter()
+        .map(|day| {
+            rows.remove(&day).unwrap_or_else(|| {
+            json!({"date":day,"cost":0,"tokens":tokens(&Value::Null),"sessions":0,"models":[]})
+        })
+        })
+        .collect())
 }
 
 type Version = (u64, u64, i64, i64, i64, i64);

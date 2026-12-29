@@ -163,6 +163,65 @@ fn account_switch_and_topups_cannot_bill_another_wallet() {
 }
 
 #[test]
+fn workbuddy_expiry_does_not_turn_lapsed_credit_into_a_debit_or_a_zero() {
+    let root = tempdir().unwrap();
+    let id = "workbuddy";
+    let mut before = wallet(id, "A", 12.95, None);
+    before["packageExpiresAt"] = json!(ts(2).timestamp_millis());
+    add(root.path(), 0, vec![before.clone()]);
+    add(root.path(), 1, vec![before]);
+    assert_eq!(latest(root.path(), id)["dailyTotals"]["积分"], 0.);
+    for t in [2, 3] {
+        add(root.path(), t, vec![wallet(id, "A", 0., None)]);
+        let row = latest(root.path(), id);
+        assert!(row["dailyTotals"]["积分"].is_null(), "{row}");
+        assert!(row["dailyDelta"].is_null());
+        let days = history_days(&json!([row]), &json!({}), &json!({}));
+        let entry = &days[today()]["entries"][0];
+        assert_eq!(entry["displayConsumed"], "仅余额");
+        assert_eq!(entry["observedZero"], false);
+    }
+    add(root.path(), 4, vec![wallet(id, "A", 50., None)]);
+    add(root.path(), 5, vec![wallet(id, "A", 45., None)]);
+    assert_eq!(latest(root.path(), id)["dailyTotals"]["积分"], 5.);
+}
+
+#[test]
+fn workbuddy_expiry_is_scoped_to_the_wallet_and_never_masks_counters() {
+    let root = tempdir().unwrap();
+    let id = "workbuddy";
+    let mut a = wallet(id, "A", 120., None);
+    a["packageExpiresAt"] = json!(ts(0).timestamp_millis());
+    add(root.path(), -3, vec![a]);
+    add(root.path(), -2, vec![wallet(id, "B", 50., None)]);
+    add(root.path(), 0, vec![wallet(id, "B", 48., None)]);
+    add(root.path(), 1, vec![wallet(id, "A", 20., None)]);
+    let row = latest(root.path(), id);
+    assert_eq!(row["dailyTotals"]["积分"], 2.);
+    assert_eq!(row["overnightTotals"]["积分"], 2.);
+    let mut c = wallet(id, "C", 200., Some(30.));
+    c["packageExpiresAt"] = json!(ts(3).timestamp_millis());
+    add(root.path(), 2, vec![c]);
+    add(root.path(), 3, vec![wallet(id, "C", 100., Some(34.))]);
+    assert_eq!(latest(root.path(), id)["dailyTotals"]["积分"], 6.);
+    // Same remote account but a new local source starts its own baseline.
+    let mut new_source = wallet(id, "A", 1., None);
+    new_source["localAccountID"] = json!("new:r1");
+    let config = json!({"providers":{"workbuddy":{"activeAccount":"new","quotaRevision":"r1"}}});
+    history::record_at(
+        root.path(),
+        &batch(vec![new_source], 4),
+        &config,
+        None,
+        ts(4).date_naive(),
+    )
+    .unwrap();
+    let row = latest(root.path(), id);
+    assert_eq!(row["dailyTotals"]["积分"], 6.);
+    assert_eq!(row["balance"], 1.);
+}
+
+#[test]
 fn replay_deadline_shifts_reset_and_rebounds() {
     type Reading = (i64, f64, i64);
     let cases: [(&[Reading], f64); 4] = [
@@ -424,6 +483,40 @@ fn cross_day_wallet_baseline_and_local_only_floor() {
     row["windowEnds"]["本周"] = json!(ts(604861).timestamp_millis());
     assert!(weekly_lower_bound(&row, &local[today()]["firstWeekly"]).is_none());
 }
+#[test]
+fn local_tokens_and_remaining_only_are_independent_of_quota_levels() {
+    let key = today();
+    let view = |entries: Value, tokens: Value| {
+        let local = json!({(&key): {"tokens":tokens}});
+        let days = history_days(&entries, &local, &json!({}));
+        (days[&key].clone(), history_stats(&days, &key))
+    };
+    let none = json!([]);
+    let balance = json!([{"provider":"doubao","date":key,"balanceUnit":"额度","balance":0.}]);
+    let baseline = json!([{"provider":"codex","date":key,"remainingPercent":92.}]);
+    let zero = json!([{"provider":"codex","date":key,"dailyTotals":{"周期：本周":0.}}]);
+    let spent = json!([{"provider":"codex","date":key,"dailyTotals":{"周期：本周":21.}}]);
+    for (entries, remaining, level) in [
+        (none, false, 0),
+        (balance, true, 0),
+        (baseline, true, 0),
+        (zero, false, 1),
+        (spent, false, 3),
+    ] {
+        let (day, stats) = view(entries.clone(), Value::Null);
+        assert_eq!(day["remainingOnly"], remaining);
+        assert_eq!(day["level"], level);
+        assert_eq!(day["active"], level > 1);
+        for n in [json!(-1), json!(0), json!("1"), json!(1)] {
+            let (with_local, counts) = view(entries.clone(), n);
+            for field in ["remainingOnly", "level", "active", "average"] {
+                assert_eq!(with_local[field], day[field]);
+            }
+            assert_eq!(counts, stats);
+        }
+    }
+}
+
 #[test]
 fn daily_labels_dont_mix_periods_or_round_tiny_values_to_zero() {
     let rows = json!([{"date":today(),"provider":"codex","dailyTotals":{"周期：5 小时":0,"周期：本周":5}},
@@ -1419,4 +1512,221 @@ fn failed_zone_backup_preserves_original_and_never_follows_a_link() {
         assert!(refresh_local(&dir, home.path(), &json!({})).is_err());
         assert_eq!(fs::read(&main).unwrap(), old);
     }
+}
+
+#[test]
+fn audit_cross_midnight_estimate_agrees_with_usage_and_stays_with_wallet() {
+    for id in ["deepseek", "workbuddy", "trae"] {
+        let dir = tempdir().unwrap();
+        let sample = |account: &str, amount: f64| {
+            wallet(
+                id,
+                account,
+                amount,
+                (id != "deepseek").then_some(120. - amount),
+            )
+        };
+        let key = if id == "deepseek" { "CNY" } else { "积分" };
+        let mut snapshot = Value::Null;
+        for (t, a, amount) in [
+            (-60, "A", 100.),
+            (1, "A", 80.),
+            (2, "B", 10.),
+            (3, "A", 75.),
+        ] {
+            let p = sample(a, amount);
+            add(dir.path(), t, vec![p.clone()]);
+            snapshot = batch(vec![p], t);
+        }
+        let first = latest(dir.path(), id);
+        assert_eq!(first["dailyTotals"][key], 25.);
+        let usage = spending(dir.path(), &snapshot).unwrap();
+        assert_eq!(usage[id], 25.);
+        assert_eq!(usage["overnight"][id], 20.);
+        assert_eq!(first["overnightTotals"][key], 20.);
+        let day = history_days(&json!([first]), &json!({}), &json!({}));
+        let row = &day[today()]["entries"][0];
+        assert!(row["displayConsumed"].as_str().unwrap().starts_with('≈'));
+        assert!(row["consumptionLines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("跨日")));
+        let other = spending(dir.path(), &batch(vec![sample("B", 10.)], 4)).unwrap();
+        assert_eq!(other[id], 0.);
+        assert!(other["overnight"].is_null());
+        record(dir.path(), &batch(vec![sample("A", 95.)], -1), &json!({})).unwrap();
+        let later = latest(dir.path(), id);
+        assert_eq!(later["dailyTotals"][key], 25.);
+    }
+}
+
+#[test]
+fn audit_open_code_mixed_tables_use_the_same_day_in_all_ranges() {
+    let (home, dir, _) = source();
+    let db = database_path(home.path());
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let sql = Connection::open(&db).unwrap();
+    sql.execute_batch("CREATE TABLE session_message(type TEXT,time_created INTEGER,data TEXT,session_id TEXT);CREATE TABLE message(time_created INTEGER,data TEXT,session_id TEXT)").unwrap();
+    let old = json!({"role":"assistant","cost":1.,"tokens":{"input":20,"output":5}});
+    let new = json!({"role":"assistant","cost":2.,"tokens":{"input":100,"output":10}});
+    let prior = ts(-864000).timestamp_millis();
+    sql.execute(
+        "INSERT INTO session_message VALUES('assistant',?1,?2,'archived')",
+        params![prior, old.to_string()],
+    )
+    .unwrap();
+    sql.execute(
+        "INSERT INTO message VALUES(?1,?2,'archived')",
+        params![prior, old.to_string()],
+    )
+    .unwrap();
+    sql.execute(
+        "INSERT INTO message VALUES(?1,?2,'current')",
+        params![Local::now().timestamp_millis(), new.to_string()],
+    )
+    .unwrap();
+    drop(sql);
+    let short = database_daily(&db, 7).unwrap();
+    let long = database_daily(&db, 35).unwrap();
+    assert_eq!(short[6]["tokens"]["input"], 100);
+    assert_eq!(long[34], short[6]);
+    assert_eq!(long[24]["tokens"]["input"], 20);
+    assert_eq!(long[24]["cost"], 1.);
+    let local = refresh_local(&dir, home.path(), &json!({})).unwrap();
+    assert_eq!(local[today()]["tokens"], 110);
+}
+
+#[test]
+fn audit_timestamp_correction_does_not_duplicate_or_purge_unknown_history() {
+    for same in [true, false] {
+        let (home, dir, path) = source();
+        let read = || refresh_local(&dir, home.path(), &json!({})).unwrap();
+        fs::write(&path, log_line(-1, 12, 12)).unwrap();
+        let old = ts(-1).date_naive().to_string();
+        assert_eq!(read()[&old]["tokens"], 12);
+        fs::write(&path, log_line(1, 12, if same { 12 } else { 24 })).unwrap();
+        let result = read();
+        assert_eq!(result[today()]["tokens"], 12);
+        assert_eq!(
+            result[&old]["tokens"].as_i64().unwrap_or_default(),
+            if same { 0 } else { 12 }
+        );
+        fs::remove_file(&path).unwrap();
+        let retained = read();
+        assert_eq!(retained[today()]["tokens"], 12);
+        assert_eq!(retained[&old]["tokens"], result[&old]["tokens"]);
+    }
+}
+
+#[test]
+fn audit_wallet_crossing_requires_timestamps_within_one_day() {
+    let root = tempdir().unwrap();
+    add(
+        root.path(),
+        -80_000,
+        vec![wallet("deepseek", "A", 100., None)],
+    );
+    add(root.path(), -5, vec![wallet("deepseek", "B", 50., None)]);
+    let daily = wallet("deepseek", "A", 60., None);
+    add(root.path(), 20_000, vec![daily.clone()]);
+    let snapshot = batch(vec![daily], 20_000);
+    let usage = spending(root.path(), &snapshot).unwrap();
+    let day = latest(root.path(), "deepseek");
+    assert!(day["dailyTotals"].is_null());
+    assert!(day["overnightTotals"].is_null());
+    assert!(usage["overnight"].is_null());
+    assert_eq!(usage["deepseek"], 0.);
+}
+
+#[test]
+fn audit_unknown_log_changes_retain_the_original_day() {
+    for case in ["legacy", "replacement", "partial", "outside"] {
+        let (home, dir, path) = source();
+        let read = || refresh_local(&dir, home.path(), &json!({})).unwrap();
+        let old = ts(-1).date_naive().to_string();
+        let content = |t| format!("{}{}", log_line(t, 12, 12), log_line(2, 4, 16));
+        fs::write(&path, content(-1)).unwrap();
+        assert_eq!(read()[&old]["tokens"], 12);
+        let mut edited = content(1);
+        match case {
+            "legacy" => {
+                let file = dir.join("local-usage.json");
+                let mut raw: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                for m in raw["codex"].as_object_mut().unwrap().values_mut() {
+                    for r in m.as_object_mut().unwrap().values_mut() {
+                        r.as_object_mut().unwrap().remove("usageFingerprint");
+                    }
+                }
+                fs::write(file, raw.to_string()).unwrap();
+            }
+            "replacement" => fs::rename(&path, path.with_extension("old")).unwrap(),
+            "partial" => {
+                edited.pop();
+            }
+            "outside" => edited = content(-86400 * 50),
+            _ => unreachable!(),
+        }
+        fs::write(&path, edited).unwrap();
+        assert_eq!(read()[&old]["tokens"], 12, "{case}");
+    }
+}
+
+#[test]
+fn ledger_consumes_owned_rows_without_changing_order_or_comparing_past_a_gap() {
+    let d = chrono::Local::now().date_naive();
+    let key = d.to_string();
+    let earlier = (d - chrono::Days::new(2)).to_string();
+    let rows = json!([
+        {"provider":"trae","date":key,"balance":42,"balanceUnit":"积分","dailyTotals":{"积分":1}},
+        {"provider":"trae","date":earlier,"balance":43,"balanceUnit":"积分","dailyTotals":{"积分":3}},
+        {"provider":"trae","date":key,"balance":500},
+        {"provider":"codex","date":key,"remainingPercent":93},
+        {"provider":"outside","date":(d-chrono::Days::new(35)).to_string()},
+        {"provider":[],"date":key}, null, false, "not a row"
+    ]);
+    let local = json!({(&key):{"tokens":4,"codexTokens":4}});
+    let config = json!({"providerOrder":["codex","trae"]});
+    let days = into_history_days(json!({"entries":rows}), &local, &config);
+    assert_eq!(days, history_days(&rows, &local, &config));
+    assert_eq!(days.as_object().unwrap().len(), RETENTION_DAYS);
+    let day = &days[&key];
+    assert_eq!(day["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(day["entries"][0]["provider"], "codex");
+    assert_eq!(day["entries"][1]["balance"], 42);
+    assert_eq!(day["local"]["tokens"], 4);
+    let baseline = history_days(&json!([rows[0]]), &local, &config);
+    assert_eq!(day["entries"][1], baseline[&key]["entries"][0]);
+    assert_eq!(days[&earlier]["entries"][0]["balance"], 43);
+    for malformed in [
+        json!(null),
+        json!(true),
+        json!({"entries":"bad"}),
+        json!({}),
+    ] {
+        assert_eq!(
+            into_history_days(malformed, &local, &config),
+            history_days(&json!([]), &local, &config)
+        );
+    }
+}
+
+#[test]
+fn multiple_accounts_are_percentage_points_not_a_single_quota_fraction() {
+    let mut row = json!({"date":today(),"provider":"codex","identity":"walletB",
+        "windows":{"本周":25.},"remainingPercent":75.,"dailyTotals":{"周期：本周":70.},
+        "windowSamples":{"other":{"windows":{"本周":85.}}}});
+    let d = history_days(&json!([row]), &json!({}), &json!({}));
+    let e = &d[today()]["entries"][0];
+    assert_eq!(e["displayConsumed"], "70 个百分点");
+    assert_eq!(e["accountScope"], "多账户 · 本周");
+    assert_eq!(e["displayRemaining"], "75%");
+    assert!(e["consumptionPercent"].is_null());
+    assert_eq!(d[today()]["level"], 5);
+    row["windowSamples"] = json!({});
+    let d = history_days(&json!([row]), &json!({}), &json!({}));
+    let e = &d[today()]["entries"][0];
+    assert!(e["accountScope"].is_null());
+    assert_eq!(e["consumptionPercent"], 70.);
+    assert_eq!(e["displayConsumed"], "70% 周额度");
 }

@@ -10,7 +10,7 @@ elif [ "$1" = --from-dist ]; then
     shift
     set -- --install --quit --launch "$@"
 elif [ "$1" = --legacy ]; then
-    echo '旧版仅可构建和测试，安装器拒绝回退覆盖。' >&2
+    echo '无效参数，请使用 --help 查看支持的选项。' >&2
     exit 2
 elif [ "$1" = --help ] || [ "$1" = -h ]; then
     echo '无参数时构建并安装 Rust 正式包。--from-dist 直接安装已有 Rust 包。两者都会先备份、请求退出再启动。'

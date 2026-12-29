@@ -44,6 +44,10 @@ fn round(v: &Value) -> Option<f64> {
 fn day(s: &str) -> bool {
     s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok_and(|d| d.to_string() == s)
 }
+fn sample(v: &Value) -> Option<DateTime<Local>> {
+    DateTime::from_timestamp_millis(aqb_services::source_millis(v)?)
+        .map(|time| time.with_timezone(&Local))
+}
 fn select(v: &Value, keys: &[&str]) -> Value {
     let mut out = json!({});
     for key in keys {
@@ -90,6 +94,7 @@ fn cost_day(v: &Value, args: &Args) -> Value {
                     "name",
                     "unit",
                     "todaySpent",
+                    "overnight",
                     "last7Days",
                     "balance",
                     "consumed",
@@ -131,7 +136,13 @@ fn app_entry(r: &Value) -> Value {
     if r["tokens"].is_object() {
         row["tokens"] = tokens(&r["tokens"])
     }
-    for k in ["windows", "windowEnds", "windowResets", "dailyTotals"] {
+    for k in [
+        "windows",
+        "windowEnds",
+        "windowResets",
+        "dailyTotals",
+        "overnightTotals",
+    ] {
         if let Some(m) = r[k].as_object() {
             let values = m
                 .iter()
@@ -157,7 +168,7 @@ impl Context<'_> {
             if args.includes(id) && raw[*id].is_object() {
                 safe[*id] = select(
                     &raw[*id],
-                    &["baseline", "lastBalance", "spent", "updatedAt"],
+                    &["baseline", "lastBalance", "spent", "updatedAt", "overnight"],
                 );
             }
         }
@@ -167,7 +178,7 @@ impl Context<'_> {
         )
     }
     pub(super) fn cost(&self, args: &Args) -> Result<Value> {
-        let ids = COST_IDS
+        let mut ids = COST_IDS
             .iter()
             .filter(|id| args.includes(id))
             .map(|s| s.to_string())
@@ -177,9 +188,14 @@ impl Context<'_> {
         } else {
             Value::Null
         };
-        let stale = usage["day"].as_str().map(|s| s != aqb_data::today());
-        if args.record && stale == Some(true) && !args.allow_stale {
-            return Err(failed("stale_usage", "用量仍是之前日期，请刷新后再记录"));
+        let today = aqb_data::today();
+        let stale = usage["day"].as_str().map(|s| s != today);
+        if args.record && stale == Some(true) {
+            if !args.allow_stale || string(&usage["day"]) > today.as_str() {
+                return Err(failed("stale_usage", "用量日期与今天不符，请刷新后再记录"));
+            }
+            // OpenCode only supplies today's spend, never the archived day's.
+            ids.retain(|id| id != "opencode");
         }
         let cfg = if self.path.try_exists().unwrap_or(true) || args.live {
             self.config()?
@@ -250,9 +266,22 @@ impl Context<'_> {
                     spent = round(&state["spent"])
                 }
                 row["todaySpent"] = json!(spent);
-                if same_account && state["updatedAt"].is_string() {
+                if !provider.is_null() {
+                    let estimate = round(&usage["overnightByIdentity"][format!("{id}:{who}")])
+                        .or_else(|| same_account.then(|| round(&state["overnight"])).flatten());
+                    if let Some(n) = estimate.filter(|n| *n > 0. && spent.is_some_and(|v| v >= *n))
+                    {
+                        row["overnight"] = json!(n);
+                    }
+                }
+                if same_account && (state["updatedAt"].is_string() || state["updatedAt"].is_i64()) {
                     row["sampledAt"] = state["updatedAt"].clone()
                 }
+                // A live or cached wallet can identify the account and currency
+                // without belonging to the day of the spending ledger.
+                let include_wallet = !args.record
+                    || sample(&provider["sampledAt"])
+                        .is_some_and(|t| usage["day"] == t.date_naive().to_string());
                 if id == "deepseek" {
                     let unit = list(&provider["metrics"])
                         .iter()
@@ -262,13 +291,14 @@ impl Context<'_> {
                     row["unit"] = json!(unit);
                     if unit.is_none() {
                         row["todaySpent"] = Value::Null;
+                        row.as_object_mut().unwrap().remove("overnight");
                         row["note"] = json!("暂无可核对币种的余额");
-                    } else if provider["balance"].is_number() {
+                    } else if include_wallet && provider["balance"].is_number() {
                         row["balance"] = provider["balance"].clone()
                     }
                 } else {
                     row["unit"] = json!("credits");
-                    if provider["consumed"].is_number() {
+                    if include_wallet && provider["consumed"].is_number() {
                         row["consumed"] = provider["consumed"].clone()
                     }
                 }
@@ -303,20 +333,64 @@ impl Context<'_> {
                     .with_timezone(&Local)
                     .date_naive();
             record["day"] = json!(observed.to_string());
-            record["stale"] = json!(false);
         }
+        // Collection may have crossed local midnight. Validate the actual
+        // observation dates again before constructing any filename.
+        let date = string(&record["day"]).to_owned();
+        let current = Local::now();
+        let today = current.date_naive().to_string();
+        if !day(&date)
+            || date > today
+            || (date != today && !args.allow_stale)
+            || list(&record["providers"]).iter().any(|row| {
+                let stamp = &row["sampledAt"];
+                !stamp.is_null()
+                    && sample(stamp).is_none_or(|t| {
+                        t.date_naive().to_string() != date
+                            || t > current + chrono::Duration::minutes(1)
+                    })
+            })
+        {
+            return Err(failed("stale_usage", "采样日期不一致，请刷新后再记录"));
+        }
+        record["stale"] = json!(date != today);
         record["recordedAt"] = json!(now());
         let dir = self.dir.join("history");
-        let path = dir.join(format!("{}.json", aqb_data::today()));
+        let path = dir.join(format!("{date}.json"));
         let err = || failed("history_write_failed", "无法写入命令行历史");
-        if !dir.try_exists().map_err(|_| err())? {
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&dir)
-                .map_err(|_| err())?;
-        }
-        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err(err());
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| err())?;
+        // Lock the stable directory, not the file replaced by rename. Two
+        // concurrent writers must not both succeed against an older record.
+        let lock = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&dir)
+            .map_err(|_| err())?;
+        lock.try_lock().map_err(|_| err())?;
+        if path.try_exists().map_err(|_| err())? {
+            let old = read(&path, 128 * 1024).ok_or_else(err)?;
+            if old["day"] != date || !old["providers"].is_array() {
+                return Err(err());
+            }
+            if date != today
+                || list(&record["providers"]).iter().any(|row| {
+                    list(&old["providers"]).iter().any(|prior| {
+                        prior["id"] == row["id"]
+                            && prior["todaySpent"].is_number()
+                            && (!row["todaySpent"].is_number()
+                                || sample(&row["sampledAt"]) < sample(&prior["sampledAt"]))
+                    })
+                })
+            {
+                return Err(failed(
+                    "stale_usage",
+                    "已有历史记录，未用过期或缺失的采样覆盖",
+                ));
+            }
         }
         let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|_| err())?;
         writeln!(file, "{record:#}").map_err(|_| err())?;

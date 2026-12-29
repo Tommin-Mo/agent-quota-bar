@@ -15,11 +15,6 @@ fn needs_reader(cfg: &Value) -> bool {
     services::needs_doubao_reader(cfg)
         && (cookie.is_null() || cookie.as_str().is_some_and(|s| s.trim().is_empty()))
 }
-fn hidden_doubao(cfg: &Value) -> bool {
-    rows(&cfg["hiddenProviders"])
-        .iter()
-        .any(|id| id == "doubao")
-}
 pub(super) fn find<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
     rows(&snapshot["providers"]).iter().find(|p| p["id"] == id)
 }
@@ -181,7 +176,9 @@ pub(super) fn fresh(
             let id = text(&row["id"]);
             if !requested(only, id)
                 || source["providers"][id] != cfg["providers"][id]
-                || (id == "doubao" && hidden_doubao(source) != hidden_doubao(cfg))
+                || (id == "doubao"
+                    && aqb_providers::hidden_doubao_without_web(source)
+                        != aqb_providers::hidden_doubao_without_web(cfg))
             {
                 return false;
             }
@@ -378,6 +375,10 @@ pub fn refresh(home: &Path, path: &Path, previous: &Value, only: &[String]) -> R
 /// Publish remote and local-feed results first. If pendingDoubao is true,
 /// schedule refresh_doubao separately, passing the newly published snapshot.
 pub fn refresh_fast(home: &Path, path: &Path, previous: &Value, only: &[String]) -> RuntimeResult {
+    // The GUI owns the instance lock, so only a sampler that started before
+    // launch can still be collecting. Yield to it on the refresh worker only.
+    // Release before network I/O and reread configuration after the handoff.
+    drop(lock_for(path, "usage.flock", Duration::from_secs(60))?);
     run(home, path, previous, only, Stage::Fast)
 }
 pub fn refresh_doubao(home: &Path, path: &Path, previous: &Value) -> RuntimeResult {

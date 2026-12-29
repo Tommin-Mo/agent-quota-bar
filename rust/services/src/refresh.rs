@@ -8,6 +8,12 @@ pub struct RefreshScheduler {
     offline_retry: Option<i64>,
 }
 impl RefreshScheduler {
+    pub fn record_request(&mut self, cfg: &Value, now: i64, only: &[String]) {
+        // A single-service refresh or check-in cannot postpone another wallet.
+        if only.is_empty() || only.iter().any(|id| id == "deepseek") {
+            self.record(cfg, now, only.is_empty());
+        }
+    }
     pub fn record(&mut self, cfg: &Value, now: i64, full: bool) {
         let interval = integer(&cfg["refreshSeconds"], 300).max(30);
         if full {
@@ -62,4 +68,22 @@ pub fn needs_doubao_reader(cfg: &Value) -> bool {
     cfg["providers"]["doubao"]["enabled"] != false
         && !list(&cfg["hiddenProviders"]).iter().any(|v| v == "doubao")
         && !checkin::valid_cookie(&cfg["providers"]["doubao"]["cookie"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_refresh_preserves_the_balance_deadline() {
+        let cfg = json!({"refreshSeconds": 300});
+        let mut scheduler = RefreshScheduler::default();
+        scheduler.record_request(&cfg, 1000, &[]);
+        scheduler.record_request(&cfg, 1059, &["trae".into(), "workbuddy".into()]);
+        assert_eq!(scheduler.next(), 1060);
+        scheduler.record_request(&cfg, 1060, &["deepseek".into(), "codex".into()]);
+        assert_eq!(scheduler.next(), 1120);
+        assert!(!scheduler.full_due(1299));
+        assert!(scheduler.full_due(1300));
+    }
 }

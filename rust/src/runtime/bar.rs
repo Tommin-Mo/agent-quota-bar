@@ -280,14 +280,19 @@ fn login_row(login: &Value, pending: bool, preview: bool) -> Row {
     if pending {
         return Row::new("正在更新登录项…", Action::None);
     }
-    match (text(&login["status"]), login["enabled"].as_bool()) {
-        ("enabled", Some(true)) | ("notRegistered", Some(false)) => Row {
+    if let Some(checked) = settings::login_enabled(login) {
+        Row {
             title: "登录时启动".into(),
             action: Action::LoginItem,
-            checked: login["enabled"] == true,
-        },
-        ("requiresApproval", _) => Row::new("允许登录时启动…", Action::Open("login-items".into())),
-        _ => Row::new("查看登录项设置…", Action::Settings(4)),
+            checked,
+        }
+    } else {
+        let title = if login["status"] == "requiresApproval" || login["requiresApproval"] == true {
+            "允许登录时启动…"
+        } else {
+            "查看登录项设置…"
+        };
+        Row::new(title, Action::Open("login-items".into()))
     }
 }
 fn checkin_row(status: &Value, panel: &overview::Panel, live: bool) -> Row {
@@ -297,7 +302,7 @@ fn checkin_row(status: &Value, panel: &overview::Panel, live: bool) -> Row {
     if status["canClaim"] != true || status["completed"] == true || !live {
         return Row::new(
             if status["completed"] == true {
-                "今日已签到…"
+                "今日签到记录…"
             } else {
                 "签到设置…"
             },
@@ -488,13 +493,24 @@ mod tests {
             json!({"status":"enabled","enabled":false}),
             json!({"status":"unknown"}),
         ] {
-            assert_eq!(login_row(&bad, false, false).action, Action::Settings(4));
+            assert_eq!(
+                login_row(&bad, false, false).action,
+                Action::Open("login-items".into())
+            );
         }
         let waiting = json!({"status":"requiresApproval","enabled":false});
         assert_eq!(
             login_row(&waiting, false, false).action,
             Action::Open("login-items".into())
         );
+    }
+
+    #[test]
+    fn a_settled_day_is_not_a_reward_receipt() {
+        let status = json!({"completed":true,"canClaim":false,"results":{"trae":"无签到","workbuddy":"无签到"}});
+        let row = checkin_row(&status, &overview::Panel::default(), true);
+        assert_eq!(row.title, "今日签到记录…");
+        assert_eq!(row.action, Action::Settings(3));
     }
 
     #[test]

@@ -12,11 +12,10 @@ pub fn default_config() -> Value {
         "notifications":{"enabled":false,"percent":20,"subscriptionDays":3,"staleHours":12,"credentialDays":60},
         "checkin":{"auto":true,"hour":9,"lastDate":"","lastSummary":"","lastAttempt":"","workbuddyStreak":0},
         "proxy":"auto","proxyHosts":["chatgpt.com","auth.openai.com"],
-        "chromeCookies":{"profile":"Default","dataDir":"","keychainService":"","keychainAccount":""},
         "providers":{
             "claude":{"enabled":true,"token":""},"codex":{"enabled":true},"deepseek":{"enabled":true,"apiKey":""},
-            "opencode":{"enabled":true,"apiKey":"","cookie":"","workspaceId":"","autoCookie":false,"costEnabled":true},
-            "trae":{"enabled":true,"edition":"cn"},"workbuddy":{"enabled":true,"token":"","uid":"","autoCookie":false},
+            "opencode":{"enabled":true,"apiKey":"","cookie":"","workspaceId":"","costEnabled":true},
+            "trae":{"enabled":true,"edition":"cn"},"workbuddy":{"enabled":true,"token":"","uid":""},
             "doubao":{"enabled":true,"cookie":""}
         }
     })
@@ -85,7 +84,22 @@ pub fn load_config(path: &Path) -> ServiceResult {
             return Ok(cfg);
         }
     };
+    // The retired panel picker and browser discovery settings have no
+    // consumers. Keep explicit cookies, client selections, and account data.
     let mut changed = false;
+    if let Some(map) = cfg.as_object_mut() {
+        changed |= map.remove("panelWindow").is_some();
+        changed |= map.remove("chromeCookies").is_some();
+    }
+    for id in ["opencode", "workbuddy"] {
+        if let Some(provider) = cfg
+            .get_mut("providers")
+            .and_then(|v| v.get_mut(id))
+            .and_then(Value::as_object_mut)
+        {
+            changed |= provider.remove("autoCookie").is_some();
+        }
+    }
     if !number(&cfg["menuBarIconScaleBaseline"]).is_some_and(|x| x > 0.0) {
         cfg["menuBarIconScaleBaseline"] = json!(number(&cfg["menuBarIconScale"])
             .filter(|x| *x > 0.0)
@@ -95,6 +109,7 @@ pub fn load_config(path: &Path) -> ServiceResult {
     }
     // Retire only pre-independent results. Never clear checkin.doubao.date/state.
     if !string(&cfg["checkin"]["results"]["doubao"]).is_empty() {
+        checkin::keep_doubao_reservation(&mut cfg, Utc::now().timestamp());
         cfg["checkin"]["results"]["doubao"] = json!("");
         changed = true;
     }
@@ -206,7 +221,7 @@ fn validate_field(path: &str, v: &Value) -> bool {
         }),
         _ => match path.split('.').collect::<Vec<_>>().as_slice() {
             ["providers", id, key] if valid_id(id) => match *key {
-                "enabled" | "autoCookie" | "costEnabled" => v.is_boolean(),
+                "enabled" | "costEnabled" => v.is_boolean(),
                 "clientMode" if matches!(*id, "trae" | "workbuddy") => {
                     matches!(string(v), "installed" | "manual")
                 }
@@ -215,9 +230,6 @@ fn validate_field(path: &str, v: &Value) -> bool {
                 k if credential_keys(id).contains(&k) => validate_credential(k, v),
                 _ => false,
             },
-            ["chromeCookies", "profile" | "dataDir" | "keychainService" | "keychainAccount"] => {
-                validate_credential("", v)
-            }
             _ => false,
         },
     }
@@ -236,7 +248,7 @@ pub fn validate_settings(cfg: &Value, changes: &Value) -> ServiceResult {
         let mut parts = path.split('.');
         if let (Some("providers"), Some(id), Some(key)) = (parts.next(), parts.next(), parts.next())
         {
-            if !matches!(key, "enabled" | "costEnabled" | "autoCookie") && read(cfg, path) != val {
+            if !matches!(key, "enabled" | "costEnabled") && read(cfg, path) != val {
                 if !list(&cfg["providers"][id]["accounts"]).is_empty() {
                     return Err("请通过账户管理更新当前账号".into());
                 }
@@ -376,6 +388,42 @@ pub fn adopt_legacy_clients(path: &Path, providers: &str) -> ServiceResult {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+    #[test]
+    fn retire_only_obsolete_browser_selectors_without_touching_connections_or_claims() {
+        let path = tempfile::tempdir().unwrap();
+        let file = path.path().join("config.json");
+        let mut wanted = default_config();
+        wanted["providers"]["opencode"]["cookie"] = json!("fixture");
+        wanted["providers"]["workbuddy"]["clientMode"] = json!("installed");
+        wanted["checkin"]["doubao"] = json!({"enabled":true,"state":"pending","date":"2026-12-29"});
+        wanted["menuBarIconScaleBaseline"] = json!(1.43);
+        wanted["custom"] = json!({"autoCookie":true});
+        let mut legacy = wanted.clone();
+        legacy["chromeCookies"] = json!({"profile":"Default"});
+        legacy["panelWindow"] = json!({"opencode":"weekly"});
+        for id in ["opencode", "workbuddy"] {
+            legacy["providers"][id]["autoCookie"] = json!(true);
+        }
+        std::fs::write(&file, legacy.to_string()).unwrap();
+        let current = load_config(&file).unwrap();
+        assert!(current.get("panelWindow").is_none());
+        assert!(current.get("chromeCookies").is_none());
+        assert_eq!(current, wanted);
+        assert_eq!(read_config(&file).unwrap(), wanted);
+        assert_eq!(load_config(&file).unwrap(), wanted);
+        for key in [
+            "chromeCookies.profile",
+            "providers.opencode.autoCookie",
+            "providers.workbuddy.autoCookie",
+        ] {
+            let v = if key == "chromeCookies.profile" {
+                json!("Default")
+            } else {
+                json!(false)
+            };
+            assert!(validate_settings(&current, &json!({(key):v})).is_err());
+        }
+    }
     #[test]
     fn migration_is_explicit_atomic_and_keeps_old_identity() {
         let dir = tempfile::tempdir().unwrap();

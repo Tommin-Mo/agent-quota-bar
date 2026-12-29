@@ -369,6 +369,7 @@ pub struct Scene {
     pub width: f64,
     pub height: f64,
     pub theme: Theme,
+    pub page: usize,
     pub paint: Vec<Paint>,
     pub targets: Vec<Target>,
     pub notes: Vec<(Rect, String)>,
@@ -379,10 +380,17 @@ impl Scene {
             width,
             height,
             theme,
+            page: 0,
             paint: vec![],
             targets: vec![],
             notes: vec![],
         }
+    }
+    pub fn page_after(&self, delta: i32) -> Option<usize> {
+        self.targets
+            .iter()
+            .any(|t| t.enabled && t.action == Action::Page(delta))
+            .then(|| self.page.saturating_add_signed(delta as isize))
     }
     pub fn fill(&mut self, r: Rect, c: Color, rad: f64) {
         self.paint.push(Paint::Box(r, c, rad));
@@ -426,6 +434,28 @@ impl Scene {
             enabled: true,
         });
         self.targets.last_mut().unwrap()
+    }
+    /// The painted switch follows the native motion layer; the caller owns the hit area.
+    pub fn toggle(&mut self, hit: Rect, label: &str, on: bool, action: Action) {
+        let t = self.theme;
+        let track = rect(hit.mid_x() - 19., hit.mid_y() - 11., 38., 22.);
+        let thumb = rect(track.x + if on { 18. } else { 2. }, track.y + 2., 18., 18.);
+        let (fill, edge, knob) = if on {
+            (t.accent, t.accent, t.accent.contrast())
+        } else {
+            (
+                t.line.mix(t.muted, 0.18),
+                t.muted,
+                if t.dark { t.ink } else { t.surface },
+            )
+        };
+        self.fill(track, fill, 11.);
+        self.outline(track, edge, 11., 1.);
+        self.fill(thumb, knob, 9.);
+        if !on {
+            self.outline(thumb, edge, 9., 1.);
+        }
+        self.hit(hit, label, action).kind = Native::Toggle(on);
     }
     pub fn button(&mut self, r: Rect, text: &str, action: Action, primary: bool) {
         let t = self.theme;

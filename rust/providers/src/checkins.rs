@@ -61,12 +61,8 @@ fn trae(api: &dyn Api, cfg: &Value, guard: &dyn Fn(&str) -> bool) -> Result<Valu
         .filter_map(|k| status.get(*k))
         .collect::<Vec<_>>();
     if states.iter().any(|v| **v == true) {
-        return Ok(outcome(
-            id,
-            "already",
-            num(&status["credits"]),
-            &Value::Null,
-        ));
+        // The status balance is not a receipt for today's reward.
+        return Ok(outcome(id, "already", None, &Value::Null));
     }
     if status["enable"] == false {
         return Ok(result(id, "inactive", "当前未开放签到"));
@@ -406,6 +402,25 @@ mod tests {
         assert_eq!(result["results"][1]["points"], 8.);
         assert_eq!(result["results"][1]["streak"], 4);
         assert!(!result.to_string().contains("fixture-secret"));
+        let api = Fixture::one(json!({"code":0,"checked_in":true,"credits":2600}));
+        let signed = run(&api, &cfg, &["trae".into()], &|_| panic!()).unwrap();
+        assert_eq!(signed["results"][0]["status"], "already");
+        assert!(signed["results"][0]["points"].is_null());
+        let api = Fixture::new([
+            Ok(json!({"code":0,"checked_in":false,"credits":2600})),
+            Ok(json!({"code":0})),
+            Ok(
+                json!({"code":0,"data":{"today_checked_in":false,"daily_credit":30,"streak_days":4}}),
+            ),
+            Ok(json!({"code":0})),
+        ]);
+        let result = run(&api, &cfg, &[], &|_| true).unwrap();
+        assert_eq!(api.calls.borrow().len(), 4);
+        for i in [0, 1] {
+            assert_eq!(result["results"][i]["status"], "ok");
+            assert!(result["results"][i]["points"].is_null());
+            assert!(result["results"][i]["streak"].is_null());
+        }
         for (id, ready) in [("trae", trae), ("workbuddy", wb)] {
             for data in [
                 json!({}),

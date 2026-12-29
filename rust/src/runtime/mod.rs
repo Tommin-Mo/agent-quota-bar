@@ -379,8 +379,11 @@ define_class!(
                     return NSApplicationTerminateReply::TerminateCancel;
                 };
                 if let Some(a)=app.as_mut().filter(|a|a.writing()) {
+                    // Returning TerminateLater from a main-queue action enters
+                    // a modal loop that can starve our own completion callback.
+                    // Cancel this attempt and retry once the last write finishes.
                     a.exiting=true;
-                    return NSApplicationTerminateReply::TerminateLater;
+                    return NSApplicationTerminateReply::TerminateCancel;
                 }
                 NSApplicationTerminateReply::TerminateNow
             })

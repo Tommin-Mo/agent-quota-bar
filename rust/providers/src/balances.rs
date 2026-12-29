@@ -311,6 +311,9 @@ pub(crate) fn workbuddy(api: &dyn Api, cfg: &Value) -> Result<Value> {
     row["account"] = json!(uid);
     row["headline"] = json!(remaining.floor().to_string());
     row["balance"] = json!(remaining);
+    if let Some(end) = soonest {
+        row["packageExpiresAt"] = json!(end);
+    }
     if let Some(total) = total {
         row["consumed"] = json!(total - remaining)
     }

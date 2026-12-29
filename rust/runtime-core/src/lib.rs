@@ -39,6 +39,9 @@ fn dir(path: &Path) -> Result<&Path, String> {
 /// Reuse the same config inode as aqb-services only for final validation and
 /// publication. Never hold it during network, OCR, notification or check-in I/O.
 fn lock(path: &Path, ext: &str) -> Result<File, String> {
+    lock_for(path, ext, Duration::from_secs(2))
+}
+fn lock_for(path: &Path, ext: &str, timeout: Duration) -> Result<File, String> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -51,12 +54,14 @@ fn lock(path: &Path, ext: &str) -> Result<File, String> {
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err("运行锁不可用".into());
     }
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + timeout;
+    let mut delay = Duration::from_millis(5);
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(5))
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_millis(100));
             }
             _ => return Err("另一项任务正在保存，稍后再试".into()),
         }

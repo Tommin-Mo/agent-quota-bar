@@ -2,19 +2,13 @@
 //! into snapshots, settings status labels, diagnostic reports or log messages.
 use super::*;
 use accounts::Effect;
+use aqb_services::verified_account_reading as verified;
 use jobs::work;
 fn changed_key(patch: &Value, key: &str) -> bool {
     patch.get(key).is_some()
 }
 fn read<'a>(cfg: &'a Value, key: &str) -> &'a Value {
     key.split('.').fold(cfg, |v, k| &v[k])
-}
-fn verified(row: &Value, id: &str) -> bool {
-    row["id"] == id
-        && matches!(text(&row["status"]), "ok" | "warn")
-        && !list(&row["metrics"]).is_empty()
-        && (row["error"].is_null() || row["error"] == "")
-        && row["cached"] != true
 }
 fn with_selected(cfg: &Value, snap: &Value, key: &str, val: &Value) -> Value {
     let mut patch = json!({(key):val});
@@ -88,7 +82,10 @@ impl SystemChanges {
 }
 impl App {
     pub(super) fn writing(&self) -> bool {
-        self.account_writing
+        // A claim can already be reserved on disk while the provider's
+        // confirmation and its receipt are still in flight.
+        self.panel.checking
+            || self.account_writing
             || self.save_busy
             || !self.pending_settings.is_empty()
             || self.system_changes.pending()
@@ -101,22 +98,19 @@ impl App {
             }
         });
     }
-    fn finish_writes(&mut self, ok: bool) {
+    pub(super) fn finish_writes(&mut self, ok: bool) {
         if !self.exiting || (ok && self.writing()) {
             return;
         }
         self.exiting = false;
-        if !ok {
+        if ok {
+            self.request_quit();
+        } else {
             if !self.has(Pane::Settings) {
                 self.show(Pane::Settings);
             }
             self.signal("更改未能保存，已取消退出，请检查设置", true);
         }
-        DispatchQueue::main().exec_async(move || {
-            if let Some(mtm) = MainThreadMarker::new() {
-                NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(ok);
-            }
-        });
     }
     pub(super) fn perform(&mut self, pane: Pane, action: Action) {
         if pane == Pane::Accounts {
@@ -182,16 +176,16 @@ impl App {
                     Pane::Settings if self.settings.tab == 2 => &mut self.settings.page,
                     _ => return,
                 };
-                if delta > 0
-                    && self
-                        .windows
-                        .get(&pane)
-                        .is_none_or(|s| !s.canvas.can_page_next())
+                // A resize, refresh or collapse may have clamped the displayed
+                // page. Apply both arrows and wheel events to that visible page.
+                if let Some(page) = self
+                    .windows
+                    .get(&pane)
+                    .and_then(|s| s.canvas.page_after(delta))
                 {
-                    return;
+                    *value = page;
+                    self.redraw(pane, Motion::Page);
                 }
-                *value = value.saturating_add_signed(delta as isize);
-                self.redraw(pane, Motion::Page);
             }
             Action::ShowDay(_) | Action::ShiftDay(_) | Action::ShiftMonth(_) | Action::Today => {
                 let month = self.ledger.day().format("%Y-%m").to_string();
@@ -424,7 +418,9 @@ impl App {
                         if !meta && a.pending_settings.is_empty() && a.has(Pane::Settings) {
                             a.signal("已保存", false);
                         }
-                        if changed_key(&patch, "hiddenProviders") {
+                        if changed_key(&patch, "hiddenProviders")
+                            || changed_key(&patch, "providerOrder")
+                        {
                             a.update_widget();
                         }
                         if changed_key(&patch, "hiddenProviders") || changed_key(&patch, "proxy") {
@@ -481,10 +477,13 @@ impl App {
     }
 
     fn login_item(&mut self) {
-        if !self.local_only() {
-            let enable = self.settings.login["enabled"] != true;
-            self.settings.login["enabled"] = json!(enable);
-            self.queue_system(SystemChange::Login(enable));
+        if self.local_only() {
+            return;
+        }
+        // A queued click may arrive after the system status has changed.
+        if let Some(enabled) = settings::login_enabled(&self.settings.login) {
+            self.settings.login = json!({"status":"updating"});
+            self.queue_system(SystemChange::Login(!enabled));
         }
     }
     fn notifications(&mut self, enable: bool) {
@@ -548,6 +547,9 @@ impl App {
             move |a, result| {
                 let ok = result.is_ok();
                 a.system_changes.writing = false;
+                if !ok && matches!(change, SystemChange::Login(_)) {
+                    a.settings.login = Value::Null;
+                }
                 match result {
                     Err(_) => a.signal(
                         match change {
@@ -928,12 +930,35 @@ mod tests {
         assert!(requests.accepts(&c));
     }
     #[test]
+    fn account_verification_separates_real_balances_from_placeholders() {
+        let mut row = json!({"status":"warn","id":"deepseek","sampledAt":chrono::Utc::now().to_rfc3339(),
+            "metrics":[{"kind":"text","label":"余额","value":"未返回总额"}]});
+        assert!(!verified(&row, "deepseek"));
+        row["metrics"][0] = json!({"kind":"credit","label":"余额","value":-0.01,"currency":"CNY"});
+        assert!(verified(&row, "deepseek"));
+        row["id"] = json!("codex");
+        for (value, accepted) in [("无限", true), ("8", true), ("未知", false)] {
+            row["metrics"][0] = json!({"kind":"text","label":"积分余额","value":value});
+            assert_eq!(verified(&row, "codex"), accepted);
+        }
+    }
+    #[test]
     fn reject_cached_failed_or_unrelated_results() {
-        let row = json!({"status":"ok","metrics":[{"value":10}],"id":"codex"});
+        let row = json!({"status":"ok","id":"codex","sampledAt":chrono::Utc::now().to_rfc3339(),
+            "metrics":[{"kind":"percent","label":"本周","remainingPercent":0}]});
         assert!(verified(&row, "codex"));
         assert!(!verified(&row, "claude"));
         for (k, v) in [
             ("metrics", json!([])),
+            (
+                "metrics",
+                json!([{"kind":"text","label":"积分","value":"未返回积分"}]),
+            ),
+            (
+                "metrics",
+                json!([{"kind":"percent","label":"本周","remainingPercent":-1}]),
+            ),
+            ("sampledAt", json!("2000-01-01T00:00:00Z")),
             ("cached", json!(true)),
             ("error", json!("error")),
             ("status", json!("unconfigured")),

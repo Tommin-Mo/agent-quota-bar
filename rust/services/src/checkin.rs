@@ -1,6 +1,6 @@
 use super::*;
 use chrono::{Days, Timelike};
-use std::{cell::Cell, path::Path};
+use std::{cell::Cell, path::Path, time::Duration};
 
 const BOTH: [&str; 2] = ["trae", "workbuddy"];
 const COOLDOWN: i64 = 1800;
@@ -131,6 +131,36 @@ fn enabled(cfg: &Value) -> bool {
         && service.get("quotaRevision").is_none_or(Value::is_string)
         && text(prefs, "revision") == text(service, "quotaRevision")
 }
+// The combined legacy report used local dates. A date alone cannot identify
+// a Beijing day. Require its timestamp and the same wallet before retiring it.
+fn legacy_doubao_today(cfg: &Value, now: i64) -> bool {
+    let c = &cfg["checkin"];
+    let prefs = &c["doubao"];
+    if !matches!(text(&c["results"], "doubao"), "ok" | "already")
+        || !enabled(cfg)
+        || prefs.get("date").is_some()
+        || prefs.get("state").is_some()
+    {
+        return false;
+    }
+    let Ok(stamp) = DateTime::parse_from_rfc3339(text(c, "lastAttempt")) else {
+        return false;
+    };
+    let at = stamp.timestamp();
+    let current = receipt_owner(&cfg["providers"]["doubao"]);
+    let same_wallet = match c["resultOwners"].get("doubao") {
+        Some(owner) => *owner == current,
+        None => current == json!(["", ""]),
+    };
+    same_wallet && at <= now && c["resultDate"] == day(at) && beijing_day(at) == beijing_day(now)
+}
+pub(crate) fn keep_doubao_reservation(cfg: &mut Value, now: i64) {
+    if legacy_doubao_today(cfg, now) {
+        let prefs = &mut cfg["checkin"]["doubao"];
+        prefs["date"] = json!(beijing_day(now));
+        prefs["state"] = json!("unconfirmed");
+    }
+}
 pub(crate) fn valid_cookie(cookie: &Value) -> bool {
     let s = string(cookie);
     if s.chars().any(char::is_control) {
@@ -149,6 +179,13 @@ fn doubao_status(cfg: &Value, now: i64) -> String {
     if !enabled(cfg) {
         return "关闭".into();
     }
+    let service = &cfg["providers"]["doubao"];
+    if service.get("enabled").is_some_and(|v| *v != true) {
+        return "服务已停用，签到暂停".into();
+    }
+    if !valid_cookie(&service["cookie"]) {
+        return "缺少登录态，签到暂停".into();
+    }
     if !valid_day(text(prefs, "start"))
         || !valid_hour(cfg)
         || prefs
@@ -163,7 +200,7 @@ fn doubao_status(cfg: &Value, now: i64) -> String {
     if text(prefs, "start") > today.as_str() {
         return format!("{} 起北京时间 {:02}:00", text(prefs, "start"), hour(cfg));
     }
-    if prefs["date"] == today {
+    if prefs["date"] == today || legacy_doubao_today(cfg, now) {
         return match text(prefs, "state") {
             "already" | "confirmed" => "今日已签",
             "rejected" => "平台未接受，请在豆包核对",
@@ -191,7 +228,17 @@ pub fn checkin_status(cfg: &Value, now: i64) -> Value {
     let available = BOTH.iter().any(|id| eligible(cfg, &today, id));
     let can_claim = available && skip(cfg, now, true).is_none();
     let due = available && skip(cfg, now, false).is_none();
-    let raw = text(c, "lastSummary");
+    // A new attempt updates lastAttempt before replacing the prior receipt.
+    // Only legacy summaries without a result date need a timestamp fallback.
+    let current_summary = c["resultDate"] == today
+        || ((c["resultDate"].is_null() || c["resultDate"] == "")
+            && (c["lastDate"] == today
+                || unix(&c["lastAttempt"]).is_some_and(|at| day(at) == today)));
+    let raw = if current_summary {
+        text(c, "lastSummary")
+    } else {
+        ""
+    };
     let status = if future_receipt(c, &today) {
         "签到记录晚于今天，请核对系统日期和时区"
     } else if other {
@@ -276,6 +323,7 @@ fn eligible_db(cfg: &Value, t: i64) -> bool {
 }
 pub fn doubao_due(cfg: &Value, t: i64) -> bool {
     eligible_db(cfg, t)
+        && !legacy_doubao_today(cfg, t)
         && cfg["checkin"]["doubao"]
             .get("date")
             .is_none_or(|d| valid_day(string(d)) && string(d) < beijing_day(t).as_str())
@@ -379,6 +427,8 @@ fn normal(
             if only.is_empty() {
                 reason = Some("no-eligible-provider")
             } else {
+                // A worker may run before GUI startup migrates the old report.
+                keep_doubao_reservation(&mut next, t);
                 set(&mut next, "checkin.lastAttempt", json!(iso(t)))?;
             }
         }
@@ -451,11 +501,15 @@ fn normal(
     }
     let mut complete = true;
     config::transact(path, |disk| {
-        if disk["checkin"]["lastAttempt"] != cfg["checkin"]["lastAttempt"]
-            || only
-                .iter()
-                .any(|id| cfg["providers"][id] != disk["providers"][id])
-        {
+        if disk["checkin"]["lastAttempt"] != cfg["checkin"]["lastAttempt"] {
+            return Err("签到批次已变更，未写入旧结果".into());
+        }
+        // One account changing cannot erase a confirmed sibling's receipt.
+        results.retain(|item| {
+            let id = text(item, "provider");
+            cfg["providers"][id] == disk["providers"][id]
+        });
+        if results.len() != only.len() && results.iter().all(|item| item["status"] == "failed") {
             return Err("签到期间账户已变更，未写入旧账户结果".into());
         }
         let mut next = disk.clone();
@@ -473,7 +527,10 @@ fn normal(
             } else if settled(c, &today, id) {
                 states[id] = c["results"][id].clone()
             } else if reserved(c, &today, id) {
-                states[id] = json!("failed")
+                states[id] = json!("failed");
+                if only.iter().any(|requested| requested == id) {
+                    owners[id] = receipt_owner(&cfg["providers"][id]);
+                }
             } else {
                 continue;
             }
@@ -518,6 +575,15 @@ pub fn run_checkin(
 ) -> ServiceResult {
     run_with_clock(path, mode, &|| Utc::now().timestamp(), &mut execute)
 }
+fn checkin_lock_timeout(path: &Path, mode: &str, clock: &dyn Fn() -> i64) -> Duration {
+    if mode == "background" && read_config(path).is_ok_and(|c| doubao_due(&c, clock())) {
+        // A foreground check-in can run two 36-second client jobs in sequence.
+        // Allow a bounded margin for their reservations and final receipts.
+        Duration::from_secs(80)
+    } else {
+        Duration::ZERO
+    }
+}
 fn run_with_clock(
     path: &Path,
     mode: &str,
@@ -530,16 +596,12 @@ fn run_with_clock(
     // The GUI can win the hourly race but it cannot handle a Doubao claim.
     // Only its scheduled worker may wait for that race, before any request.
     // run_doubao rereads the date and opt-in under the configuration lock.
-    let first = mode == "background" && read_config(path).is_ok_and(|c| doubao_due(&c, clock()));
-    let _guard = if first {
-        files::lock_for(path, ".checkin.flock", std::time::Duration::from_secs(60))?
-    } else {
-        files::lock(path, ".checkin.flock", false)?
-    };
+    let timeout = checkin_lock_timeout(path, mode, clock);
+    let _guard = files::lock_for(path, ".checkin.flock", timeout)?;
     // Give a due Beijing-day claim its turn before slow clients can cross
     // midnight. Otherwise keep the post-run check for an hour just reached.
     // Each job gets a single turn even on errors or a change of date.
-    let early = first.then(|| run_doubao(path, clock, execute));
+    let early = (!timeout.is_zero()).then(|| run_doubao(path, clock, execute));
     let report = normal(path, mode == "manual", clock, execute);
     let db = match early {
         Some(out) => out?,

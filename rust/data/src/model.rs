@@ -19,10 +19,15 @@ pub(crate) fn enabled(config: &Value, id: &str) -> bool {
 /// "default" by itself is just a normal key in older multi-account configs.
 pub fn wallet_owner(settings: &Value) -> &str {
     let id = text(&settings["activeAccount"]);
-    if id == "default"
-        && array(&settings["accounts"])
-            .iter()
-            .any(|row| row["id"] == id && row["fromSingleAccount"] == true)
+    let accounts = array(&settings["accounts"]);
+    let implicit = accounts
+        .first()
+        .is_some_and(|row| row["id"] == id && row["fromImplicitAccount"] == true);
+    if implicit
+        || id == "default"
+            && accounts
+                .iter()
+                .any(|row| row["id"] == id && row["fromSingleAccount"] == true)
     {
         ""
     } else {

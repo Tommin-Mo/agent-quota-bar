@@ -84,7 +84,7 @@ verify_release() {
         case "$item" in
             ./Info.plist|./MacOS/AgentQuotaBar|./_CodeSignature/CodeResources) ;;
             ./Resources/AppIcon.icns|./Resources/TheSVG-NOTICE.txt|./Resources/checkin-background.sh) ;;
-            ./Resources/ClientCompatibility/collector.js|./Resources/ClientCompatibility/local-agents.js|./Resources/ClientCompatibility/trae-crypto.js) ;;
+            ./Resources/ClientCompatibility/collector.js|./Resources/ClientCompatibility/trae-crypto.js) ;;
             ./Resources/ClientCompatibility/workbuddy-key/main.js|./Resources/ClientCompatibility/workbuddy-key/package.json) ;;
             ./PlugIns/AgentQuotaWidget.appex/Contents/Info.plist|./PlugIns/AgentQuotaWidget.appex/Contents/MacOS/AgentQuotaWidget|./PlugIns/AgentQuotaWidget.appex/Contents/_CodeSignature/CodeResources) ;;
             *) exit 1 ;;
@@ -95,7 +95,7 @@ verify_release() {
     cmp -s "$res/AppIcon.icns" "$RUST/../Resources/AppIcon.icns" || return 1
     cmp -s "$res/TheSVG-NOTICE.txt" "$RUST/../Resources/TheSVG/NOTICE.txt" || return 1
     [ -x "$res/checkin-background.sh" ] && cmp -s "$res/checkin-background.sh" "$RUST/Resources/checkin-background.sh" || return 1
-    for file in collector.js local-agents.js trae-crypto.js workbuddy-key/main.js workbuddy-key/package.json; do
+    for file in collector.js trae-crypto.js workbuddy-key/main.js workbuddy-key/package.json; do
         [ -s "$res/ClientCompatibility/$file" ] && cmp -s "$res/ClientCompatibility/$file" "$RUST/../collector/$file" || return 1
     done
     if [ -e "$1/Contents/PlugIns" ]; then

@@ -68,6 +68,7 @@ pub(super) struct Day {
 pub(super) struct Summary {
     pub(super) last: Option<[usize; 2]>,
     pub(super) days: BTreeMap<NaiveDate, Day>,
+    pub(super) usage_fingerprint: Option<[u8; 32]>,
     previous: Option<(i64, [i64; 4])>,
 }
 
@@ -149,6 +150,22 @@ impl Summary {
                 return;
             }
             *n += v;
+        }
+        // A second, timestamp-independent proof is used only to distinguish
+        // corrected dates from missing logs. Never infer a move from totals
+        // alone or from a stream with missing cumulative counters.
+        if cumulative <= 0 {
+            self.usage_fingerprint = None;
+        } else if let Some(proof) = &mut self.usage_fingerprint {
+            let mut hash = Context::new(&ring::digest::SHA256);
+            hash.update(proof);
+            for n in [line[0] as i64, line[1] as i64, cumulative]
+                .into_iter()
+                .chain(counts)
+            {
+                hash.update(&n.to_le_bytes());
+            }
+            proof.copy_from_slice(hash.finish().as_ref());
         }
         self.days.entry(key).or_default().counts = summed;
     }

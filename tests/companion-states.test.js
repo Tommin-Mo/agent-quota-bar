@@ -75,4 +75,44 @@ test('SwiftBar plugin handles unavailable data, hidden services, empty output an
   assert.equal(run(process.execPath, swiftbar), rendered);
   assert.equal(run(path.join(root, 'scripts/quota'), 'swiftbar'), rendered);
   assert.match(rendered, /立即刷新 \| refresh=true/);
+  assert.doesNotMatch(rendered, /打开 AgentQuotaBar|bash=|\/Applications\//);
+});
+
+test('browser popup dates each cached value without exposing errors or polling per row', async () => {
+  const rows = [];
+  const clock = {};
+  const document = {
+    getElementById: id => id === 'list' ? { appendChild: row => rows.push(row) } : clock,
+    createElement: () => {
+      const fields = {};
+      return { querySelector: key => fields[key] ||= {} };
+    },
+  };
+  const now = new Date().toISOString();
+  const providers = [
+    { name: 'Fresh', sampledAt: now, cached: true, presentation: { primary: '100%' } },
+    { name: 'Old', sampledAt: '2000-01-01T12:00:00Z', stale: true, presentation: { primary: '10%' } },
+    { name: 'Failed', sampledAt: now, refreshFailed: true, refreshError: 'fixture-private-row', presentation: { primary: '8%' } },
+    { name: 'Unknown', sampledAt: null, stale: true, presentation: { primary: '9%' } },
+  ];
+  let calls = 0;
+  vm.runInNewContext(extension, {
+    document,
+    fetch: async () => {
+      calls++;
+      return { ok: true, json: async () => ({ providers, updatedAt: '2099-01-01T00:00:00Z' }) };
+    },
+    setInterval: () => {},
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  assert.equal(rows.length, providers.length);
+  const note = i => rows[i].querySelector('.note').textContent || '';
+  assert.equal(note(0), '');
+  assert.match(note(1), /缓存.*2000/);
+  assert.match(note(2), /刷新失败/);
+  assert.doesNotMatch(note(2), /fixture-private-row/);
+  assert.match(note(3), /时间未知/);
+  assert.match(clock.textContent, /最近/);
+  assert.doesNotMatch(clock.textContent, /2099/);
 });

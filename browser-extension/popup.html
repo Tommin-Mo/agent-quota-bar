@@ -19,7 +19,8 @@
   .row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 0; }
   .row + .row { border-top: 1px solid var(--line); }
   .name { font-weight: 600; overflow-wrap: anywhere; }
-  .val { text-align: right; font-variant-numeric: tabular-nums; }
+  .reading { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .note:not(:empty) { display: block; font-size: 11px; margin-top: 2px; }
   .muted { color: var(--muted); }
 </style>
 </head>

@@ -495,6 +495,37 @@ fn targeted_and_network_refresh_preserve_source_timestamp() {
     assert_eq!(remaining_number(&m["providers"][1]), Some(4.));
 }
 #[test]
+fn widget_follows_service_order_and_per_service_observations() {
+    let (dir, _, mut cfg) = config();
+    cfg["providerOrder"] = json!(["workbuddy", "codex", "trae", "deepseek"]);
+    cfg["hiddenProviders"] = json!(["trae"]);
+    let mut w = points("workbuddy", 42., "积分");
+    w["sampledAt"] = json!("2026-12-29T07:41:12.342Z");
+    w["cached"] = json!(true);
+    let first = points("deepseek", 0.1, "CNY");
+    let snapshot = snap(json!([
+        first,
+        points("trae", 1., "积分"),
+        w,
+        row("codex", json!([window("本周", 43.)])),
+        w
+    ]));
+    save_widget(dir.path(), &cfg, &snapshot).unwrap();
+    let file = fs::read(dir.path().join("widget-values.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&file).unwrap();
+    let rows = saved["providers"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["workbuddy", "codex", "deepseek"]
+    );
+    assert_eq!(rows[0]["sampledAt"], w["sampledAt"]);
+    assert_eq!(rows[0]["cached"], true);
+    assert_eq!(rows[1]["sampledAt"], snapshot["updatedAt"]);
+}
+
+#[test]
 fn revisions_cache_and_widget_redaction() {
     let (d, _p, mut cfg) = config();
     let mut row = points("deepseek", 15., "CNY");
@@ -852,4 +883,101 @@ fn editing_an_inactive_wallet_does_not_reuse_its_previous_history_identity() {
     )
     .unwrap();
     assert_eq!(rev(&rename), rev(&b));
+}
+
+#[test]
+fn audit_implicit_first_wallet_is_preserved_during_a_b_a() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = json!({"providers":{"deepseek":{"apiKey":"fixture-a","accounts":[
+      {"id":"A","credentials":{"apiKey":"fixture-a"}},{"id":"B","credentials":{"apiKey":"fixture-b"}}
+    ]}}});
+    for (n, (id, v)) in [("", 100), ("", 90), ("B", 50), ("A", 80)]
+        .into_iter()
+        .enumerate()
+    {
+        if !id.is_empty() {
+            cfg = account_candidate(
+                &cfg,
+                &json!({"provider":"deepseek","op":"activate","id":id}),
+            )
+            .unwrap();
+        }
+        let p = &cfg["providers"]["deepseek"];
+        assert!(account_mirror_matches("deepseek", p));
+        let mut row = points("deepseek", v as f64, "CNY");
+        row["localAccountID"] = json!(aqb_data::local_account_id(p));
+        row["balance"] = json!(v);
+        row["selectionRevision"] = p["selectionRevision"].clone();
+        let mut s = snap(json!([row]));
+        s["updatedAt"] = json!(chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(0, 0, n as u32)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap()
+            .to_rfc3339());
+        aqb_data::record(d.path(), &s, &cfg).unwrap();
+        let history = aqb_data::load_history(d.path()).unwrap();
+        let usage = aqb_data::spending(d.path(), &s).unwrap();
+        assert_eq!(usage["deepseek"], [0., 10., 0., 20.][n]);
+        assert_eq!(
+            history["entries"][0]["dailyTotals"]["CNY"]
+                .as_f64()
+                .unwrap_or(0.),
+            [0., 10., 10., 20.][n]
+        );
+    }
+    let altered=account_candidate(&cfg,&json!({"provider":"deepseek","op":"update","id":"A","credentials":{"apiKey":"fixture-changed"}})).unwrap();
+    assert!(!aqb_data::local_account_id(&altered["providers"]["deepseek"]).is_empty());
+}
+#[test]
+fn audit_removing_last_legacy_account_invalidates_its_cached_balance() {
+    for (id, p) in [
+        ("deepseek", json!({"apiKey":"fixture"})),
+        ("workbuddy", json!({"token":"fixture"})),
+        ("claude", json!({"token":"fixture"})),
+    ] {
+        let cfg = json!({"providers":{(id):p}});
+        let before = snap(json!([points(id, 42., "CNY")]));
+        let next =
+            account_candidate(&cfg, &json!({"provider":id,"op":"remove","id":"default"})).unwrap();
+        assert_eq!(accounts(&next, id), json!([]));
+        assert_eq!(current_accounts(&next, &before)["providers"], json!([]));
+    }
+}
+
+#[test]
+fn switch_requires_measured_quota_even_for_a_warning() {
+    let (_dir, path, mut cfg) = config();
+    cfg["providers"]["trae"] = json!({
+        "activeAccount":"A", "token":"fixture-a", "edition":"cn",
+        "accounts":[
+            {"id":"A","credentials":{"token":"fixture-a","edition":"cn"}},
+            {"id":"B","credentials":{"token":"fixture-b","edition":"cn"}}
+        ]
+    });
+    fs::write(&path, cfg.to_string()).unwrap();
+    let attempt = |metric: Value| {
+        let next = AccountSwitch::prepare(&cfg, "trae", "B").unwrap();
+        let mut sample = row("trae", json!([metric]));
+        sample["status"] = json!("warn");
+        sample["localAccountID"] = json!("B");
+        sample["selectionRevision"] =
+            next.query(&cfg)["providers"]["trae"]["selectionRevision"].clone();
+        sample["sampledAt"] = json!(chrono::Utc::now().to_rfc3339());
+        next.commit(&path, &sample)
+    };
+    for placeholder in [
+        json!({"kind":"text","label":"积分","value":"未返回积分"}),
+        json!({"kind":"credit","label":"积分","value":"0"}),
+        json!({"kind":"credit","label":"积分","value":-1}),
+        json!({"kind":"percent","label":"本周"}),
+    ] {
+        assert!(attempt(placeholder).is_err());
+        assert_eq!(read_config(&path).unwrap(), cfg);
+    }
+    let zero = json!({"kind":"credit","label":"积分","value":0});
+    let committed = attempt(zero).unwrap();
+    assert_eq!(committed["providers"]["trae"]["activeAccount"], "B");
 }

@@ -2,7 +2,7 @@
 
 在 macOS 菜单栏查看 Agent 的剩余额度、周期重置、积分和余额。点击图标打开额度概览，点日历查看当天消耗和最近一周的本机 Token。
 
-**1.0.0 · build 81**　macOS 14+ · Rust + AppKit · 本机 ad-hoc 签名，未公证
+**1.0.0 · build 83**　macOS 14+ · Rust + AppKit · 本机 ad-hoc 签名，未公证
 
 ## 构建和安装
 
@@ -24,7 +24,7 @@ cargo fetch --locked --manifest-path rust/Cargo.toml
 
 ## 接入服务
 
-在 **设置 → 服务与账户** 拖动排序、管理显示和账户。隐藏服务仅影响展示。连接异常时查看对应账户的状态。未接入的内置服务仍保留配置入口。
+在 **设置 → 服务与账户** 拖动排序、管理显示和账户。隐藏后仍可记录已接入服务的额度。豆包仅通过客户端读取时，隐藏也会暂停读屏。连接异常时查看对应账户的状态。未接入的内置服务仍保留配置入口。
 
 | 服务 | 可用来源 | 可核对的读数 |
 | --- | --- | --- |
@@ -44,8 +44,8 @@ cargo fetch --locked --manifest-path rust/Cargo.toml
 
 ### 读懂用量历史
 
-- 按自然月排日历。旧版的 35 日滚动数据窗口仍用于归档与读取，月历不会凑满 35 格。空白日、确认无消耗、只有额度或只有本机用量分别处理。
-- 同一行看当天消耗与最后剩余。单击服务查看近七天明细。首笔读数建立基线，重置、充值、换账户、币种变化和缺测都影响差分，实际账单以服务端为准。
+- 按自然月排日历。35 日滚动数据窗口仍用于归档与读取，月历不会凑满 35 格。空白日、确认无消耗、只有额度或只有本机用量分别处理。
+- 同一行看当天消耗与末次剩余。多账户同一周期按百分点累计，末次剩余取最后观测的账户。单击服务查看近七天明细。首笔读数建立基线，重置、充值、换账户、币种变化和缺测都影响差分，实际账单以服务端为准。
 - 本机 Token 只来自当前 Mac 可读取的 Codex 会话和 OpenCode 数据库。不会由余额变化推算 Token。日历优先用已有摘要，日期切换直接查内存，源文件核对在后台执行。
 - 缓存保留最后成功时间。网络故障、身份变化及重复样本不会作为新的当天消耗入账。[历史数据测试](rust/data/README.md)
 
@@ -64,15 +64,15 @@ cargo fetch --locked --manifest-path rust/Cargo.toml
 | --- | --- |
 | [命令行](docs/CLI.md) | `./scripts/quota help`，调用同一 Rust 程序 |
 | [浏览器扩展](browser-extension/README.md) | 只读取本机回环地址发布的精简快照 |
-| [SwiftBar 和 xbar](rust/cli/README.md) | `scripts/agent-quota.swiftbar.js` 保留旧插件入口 |
+| [SwiftBar 和 xbar](rust/cli/README.md) | `scripts/agent-quota.swiftbar.js` 使用 Rust 命令行入口 |
 | [WidgetKit](Sources/AgentQuotaWidget/AgentQuotaWidget.swift) | SwiftUI 小组件读取主程序生成的精简展示数据 |
 | [界面规范](docs/UI_GUIDELINES.md) | 额度、历史、设置、交互与主题 |
 | [发布验证](docs/RUST_RELEASE.md) | 架构、验证步骤、性能口径与限制 |
 
 菜单栏、窗口和原生绘制在 `rust/src/`。配置、账户、通知与调度在 `rust/services/`。采集、历史与提交分别位于 `rust/providers/`、`rust/data/`、`rust/runtime-core/`。平台集成在 `rust/system/` 和 `rust/local-mac/`。系统诊断与窗口测试详见[专用测试工具](rust/tests-mac/README.md)。
 
-旧 Swift 主程序保留用于行为对照。`./scripts/build_app.sh --legacy` 和 `./scripts/test.sh --legacy` 只构建或测试旧入口。旧说明可用 `git show 040f31d:README.md` 查看。回退需同时核对后台任务的启动参数和当日签到记录。
+主程序仅提供 Rust 构建。Swift 工具链仅用于桌面小组件。服务的独立本机适配器由 Rust 进程按需调用，不能单独运行采集、安排签到或改写应用配置。
 
 ## 卸载
 
-先在自动化页关闭登录时启动，再退出应用。用 `./scripts/uninstall.sh --dry-run` 查看会移除的后台任务。加 `--app` 一并卸载应用，默认保留配置和历史。`--purge` 会删除数据目录，请先另行确认备份。
+先在自动化页关闭登录时启动，再退出应用。用 `./scripts/uninstall.sh --dry-run` 查看会移除的后台任务。加 `--app` 一并卸载应用，默认保留配置和历史。`--purge` 会移除配置目录和已确认属于本应用的小组件额度文件，保留独立备份。

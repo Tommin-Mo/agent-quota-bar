@@ -134,7 +134,7 @@ fn no_accounts_disabled_or_invalid_settings() {
     let cfg = json!({"hiddenProviders":["doubao"],"providers":{
         "workbuddy":{"autoCookie":true},
         "codex":{"enabled":false,"token":"fixture-secret","quotaRevision":"revision"},
-        "doubao":{"cookie":"fixture-secret"}
+        "doubao":{"cookie":""}
     }});
     let r = collect(&cfg, dir.path(), &[]).unwrap();
     let rows = list(&r["providers"]);
@@ -152,6 +152,30 @@ fn no_accounts_disabled_or_invalid_settings() {
         assert!(balances::deepseek(&api, &json!({"apiKey":t})).is_err());
     }
     assert_eq!(api.count(), 0);
+}
+
+#[test]
+fn hidden_doubao_keeps_web_balance_but_never_uses_the_client() {
+    let dir = tempdir().unwrap();
+    let api = Fixture::one(json!({"code":0,"data":{"total_remaining_amount":"5,432"}}));
+    let fetch = |enabled: bool, cookie: &str| {
+        let cfg = json!({"hiddenProviders":["doubao"],"providers":{"doubao":{
+            "enabled":enabled,"cookie":cookie,"clientBalance":123
+        }}});
+        let batch = collect_with(&api, &cfg, dir.path(), dir.path(), &["doubao".into()]).unwrap();
+        assert!(!batch.to_string().contains("fixture-secret"));
+        batch["providers"][0].clone()
+    };
+    let web = fetch(true, "Cookie: fixture-secret");
+    assert_eq!(web["status"], "ok");
+    assert_eq!(web["balance"], 5432.);
+    assert_eq!(web["presentation"]["visible"], false);
+    for cookie in ["", "   ", "Cookie: ", "x\ny"] {
+        assert_eq!(fetch(true, cookie)["status"], "disabled");
+    }
+    assert_eq!(fetch(false, "fixture-secret")["status"], "disabled");
+    assert_eq!(api.count(), 1);
+    assert!(api.calls.borrow()[0].url.contains("quota_balance"));
 }
 
 #[test]
@@ -222,6 +246,27 @@ fn quota_windows_keep_independent_missing_and_zero() {
 }
 
 #[test]
+fn go_usage_distinguishes_entitlement_from_bad_credentials() {
+    for (status, cause, auth) in [(403, "Go 额度访问受限", false), (401, "Go 密钥无效", true)]
+    {
+        let api = Fixture::new([Err(Error::Http(status))]);
+        let cfg = json!({"apiKey":"fixture-secret"});
+        let issue = subscriptions::opencode(&api, &cfg).unwrap_err();
+        let failure = issue.row("opencode");
+        let msg = string(&failure["error"]);
+        assert_eq!(aqb_services::safe_failure("opencode", msg), cause);
+        assert_eq!(aqb_services::is_authentication_error(msg), auth);
+        assert_eq!(api.count(), 1);
+        assert_eq!(
+            api.calls.borrow()[0].url,
+            "https://opencode.ai/inference/go/v1/usage"
+        );
+        assert!(!failure.to_string().contains("fixture-secret"));
+        assert!(list(&failure["metrics"]).is_empty());
+    }
+}
+
+#[test]
 fn zen_org_and_billing_are_scoped() {
     let cfg = json!({"mode":"zen","cookie":"fixture-secret"});
     let api = Fixture::new([
@@ -254,11 +299,15 @@ fn workbuddy_partial_packages_and_expiry() {
     let row = balances::workbuddy(&api, &cfg).unwrap();
     assert_eq!(row["consumed"], 1000.);
     assert_eq!(row["metrics"][0]["value"], 0.);
-    let api = Fixture::one(json!({"data":{"Packages":[{"CycleCapacityRemain":12}]}}));
-    assert!(balances::workbuddy(&api, &cfg)
-        .unwrap()
-        .get("consumed")
-        .is_none());
+    let later = chrono::Utc::now().timestamp_millis() + 60_000;
+    let api = Fixture::one(json!({"data":{"Packages":[
+        {"CycleCapacityRemain":12,"ExpireTime":later},
+        {"CycleCapacityRemain":0,"ExpireTime":later-10_000},
+        {"CycleCapacityRemain":9,"ExpireTime":later+60_000}
+    ]}}));
+    let row = balances::workbuddy(&api, &cfg).unwrap();
+    assert!(row.get("consumed").is_none());
+    assert_eq!(row["packageExpiresAt"], later);
 }
 #[test]
 fn local_feeds_validate_schema_freshness_type_and_symlinks() {

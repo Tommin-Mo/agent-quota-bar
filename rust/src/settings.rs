@@ -6,6 +6,7 @@ use aqb_services::{checkin_status, display_order};
 use serde_json::{json, Value};
 
 pub const SIZE: (f64, f64) = (792., 584.);
+pub const AUTOMATION_TAB: usize = 3;
 pub const TABS: [(&str, &str); 5] = [
     ("外观与菜单栏", "paintpalette"),
     ("通知与分级", "bell"),
@@ -53,6 +54,17 @@ pub struct Settings {
     pub checking: bool,
     pub isolated: bool,
     pub config_label: String,
+}
+// A registered app awaiting approval cannot be enabled by registering again.
+pub fn login_enabled(login: &Value) -> Option<bool> {
+    if login["requiresApproval"] == true {
+        return None;
+    }
+    match (text(&login["status"]), login["enabled"].as_bool()) {
+        ("enabled", Some(true)) => Some(true),
+        ("notRegistered", Some(false)) => Some(false),
+        _ => None,
+    }
 }
 pub fn is_hidden(cfg: &Value, id: &str) -> bool {
     items(&cfg["hiddenProviders"]).iter().any(|v| v == id)
@@ -140,43 +152,6 @@ fn pair(c: &mut Scene, r: Rect, main: &str, caption: &str) {
         Left,
     );
     c.caption(rect(r.x, r.mid_y() + 1., r.w - 105., 21.), caption);
-}
-fn toggle(c: &mut Scene, r: Rect, label: &str, set: bool, action: Action) {
-    let t = c.theme;
-    let size = rect(r.mid_x() - 19., r.mid_y() - 11., 38., 22.);
-    c.fill(
-        size,
-        if set {
-            t.accent
-        } else {
-            t.line.mix(t.muted, 0.18)
-        },
-        11.,
-    );
-    c.outline(
-        size,
-        if set {
-            t.accent
-        } else {
-            t.muted.mix(t.paper, 0.35)
-        },
-        11.,
-        0.85,
-    );
-    c.fill(
-        rect(size.x + if set { 18. } else { 2. }, size.y + 2., 18., 18.),
-        if set {
-            t.accent.contrast()
-        } else {
-            if t.dark {
-                t.ink
-            } else {
-                t.surface
-            }
-        },
-        9.,
-    );
-    c.hit(r, label, action).kind = Native::Toggle(set)
 }
 fn select(c: &mut Scene, r: Rect, label: &str, value: &str, action: Action) {
     c.fill(r, c.theme.wash, 7.);
@@ -300,7 +275,7 @@ impl Settings {
         match self.tab {
             1 => self.alerts(&mut c, cfg),
             2 => self.services(&mut c, cfg, snap),
-            3 => self.automate(&mut c, cfg, now),
+            AUTOMATION_TAB => self.automate(&mut c, cfg, now),
             4 => self.about(&mut c, cfg),
             _ => self.appearance(&mut c, cfg, snap),
         }
@@ -504,8 +479,7 @@ impl Settings {
         c.card(box_at(101., 98.));
         let r = row(101., 49.);
         title(c, r, "低额度通知");
-        toggle(
-            c,
+        c.toggle(
             right(r, 42.),
             "低额度通知",
             cfg["notifications"]["enabled"] == true,
@@ -650,6 +624,7 @@ impl Settings {
         let ids = display_order(cfg, snap);
         let count = ids.len().div_ceil(PAGE).max(1);
         let page = self.page.min(count - 1);
+        c.page = page;
         let size = page_size(ids.len());
         let visible = ids.iter().skip(page * size).take(size).collect::<Vec<_>>();
         let h = (380. / (visible.len() as f64).max(1.)).floor().min(55.);
@@ -757,8 +732,7 @@ impl Settings {
                 );
             }
             let show = !is_hidden(cfg, key) && enabled;
-            toggle(
-                c,
+            c.toggle(
                 rect(eye - 26., y - 18., 52., 36.),
                 &format!("显示 {name}"),
                 show,
@@ -830,8 +804,7 @@ impl Settings {
         c.card(box_at(101., 151.));
         let r = row(101., 48.);
         title(c, r, "Trae 与 WorkBuddy");
-        toggle(
-            c,
+        c.toggle(
             right(r, 42.),
             "Trae 与 WorkBuddy 自动签到",
             state["auto"] == true,
@@ -922,8 +895,7 @@ impl Settings {
             t.muted,
             Right,
         );
-        toggle(
-            c,
+        c.toggle(
             right(r, 42.),
             "豆包工作后台自动签到",
             state["doubaoEnabled"] == true,
@@ -952,25 +924,31 @@ impl Settings {
         heading(c, 450., "启动");
         c.card(box_at(480., 62.));
         let r = row(480., 62.);
-        title(c, r, "登录时启动");
-        let status = text(&self.login["statusText"]);
-        if self.login["requiresApproval"] == true {
+        if self.login["status"] == "notFound" && !text(&self.login["statusText"]).is_empty() {
+            pair(c, r, "登录时启动", text(&self.login["statusText"]));
+        } else {
+            title(c, r, "登录时启动");
+        }
+        if let Some(enabled) = login_enabled(&self.login) {
+            c.toggle(right(r, 42.), "登录时启动", enabled, Action::LoginItem);
+        } else if self.login["status"] == "updating" {
+            c.label_right(right(r, BTN), "正在更新登录项…");
+        } else if self.isolated {
+            c.label_right(right(r, BTN), "预览中未查询");
+        } else {
+            let approval = self.login["status"] == "requiresApproval"
+                || self.login["requiresApproval"] == true;
             c.button(
-                rect(R - 200., r.mid_y() - 16., 130., 32.),
-                "批准登录项",
+                right(r, BTN),
+                if approval {
+                    "在系统设置中允许"
+                } else {
+                    "查看登录项设置"
+                },
                 Action::Open("login-items".into()),
                 false,
             );
-        } else if self.login["enabled"] != true && status != "未开启" {
-            c.label_right(rect(L + 240., r.y, R - L - 302., r.h), status);
         }
-        toggle(
-            c,
-            right(r, 42.),
-            "登录时启动",
-            self.login["enabled"] == true,
-            Action::LoginItem,
-        );
     }
 
     fn about(&self, c: &mut Scene, cfg: &Value) {
@@ -1219,6 +1197,16 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(rows.len(), first);
             assert!(rows.iter().all(|t| t.rect.h >= 42.));
+            let last = Settings {
+                page: 20,
+                ..settings
+            }
+            .scene(Theme::new(Style::Forest, false), &cfg, &snap, 0);
+            assert_eq!(last.page_after(1), None);
+            assert_eq!(
+                last.page_after(-1),
+                (total as usize).div_ceil(PAGE).checked_sub(2)
+            );
             assert_eq!(
                 c.targets
                     .iter()
@@ -1260,6 +1248,57 @@ mod tests {
         );
         assert!(reorder(&c, &s, "deepseek", -1, true).is_none());
         assert!(reorder(&c, &s, "nobody", 1, false).is_none());
+    }
+    #[test]
+    fn login_item_offers_one_action_for_the_observed_state() {
+        assert_eq!(TABS[AUTOMATION_TAB].0, "自动化");
+        let scene = |login| {
+            Settings {
+                tab: AUTOMATION_TAB,
+                login,
+                ..Default::default()
+            }
+            .scene(
+                Theme::new(Style::Forest, false),
+                &aqb_services::default_config(),
+                &Value::Null,
+                0,
+            )
+        };
+        let controls = |login| {
+            scene(login)
+                .targets
+                .into_iter()
+                .filter(|target| {
+                    target.enabled
+                        && (target.action == Action::LoginItem
+                            || target.action == Action::Open("login-items".into()))
+                })
+                .map(|target| (target.kind, target.action))
+                .collect::<Vec<_>>()
+        };
+        for (status, enabled) in [("enabled", true), ("notRegistered", false)] {
+            assert_eq!(
+                controls(json!({"status":status,"enabled":enabled})),
+                [(Native::Toggle(enabled), Action::LoginItem)]
+            );
+        }
+        for login in [
+            json!({"status":"requiresApproval","enabled":false,"requiresApproval":true}),
+            json!({"status":"requiresApproval","enabled":false}),
+            json!({"status":"notFound","enabled":false}),
+            json!({"status":"notRegistered","enabled":false,"requiresApproval":true}),
+            json!({"status":"unknown"}),
+            json!({"status":"enabled","enabled":false}),
+            json!({"status":"notRegistered","enabled":true}),
+            Value::Null,
+        ] {
+            assert_eq!(
+                controls(login),
+                [(Native::Button, Action::Open("login-items".into()))]
+            );
+        }
+        assert!(controls(json!({"status":"updating"})).is_empty());
     }
     #[test]
     fn thresholds_use_legal_ranges_and_unconfigured_checkin_is_disabled() {

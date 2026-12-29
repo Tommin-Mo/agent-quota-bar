@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 import WidgetKit
 
@@ -12,8 +13,13 @@ struct Provider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        let entry = Entry(date: Date(), snapshot: Snapshot.load() ?? Snapshot(providers: []))
-        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(900))))
+        let now = Date()
+        let snapshot = Snapshot.load() ?? Snapshot(providers: [])
+        let reload = now.addingTimeInterval(Snapshot.lifetime)
+        // Let WidgetKit age the existing values without waking the collector.
+        let expiry = snapshot.providers.compactMap(\.expiresAt).filter { $0 > now && $0 <= reload }
+        let entries = ([now] + Set(expiry).sorted()).map { Entry(date: $0, snapshot: snapshot) }
+        completion(Timeline(entries: entries, policy: .after(reload)))
     }
 }
 
@@ -25,6 +31,7 @@ struct Entry: TimelineEntry {
 
 @available(macOS 14.0, *)
 struct Snapshot: Decodable {
+    static let lifetime: TimeInterval = 15 * 60
     let providers: [Provider]
     static let preview = Snapshot(providers: [
         Provider(id: "codex", name: "Codex", value: "—", sampledAt: "", cached: false),
@@ -37,12 +44,44 @@ struct Snapshot: Decodable {
         let value: String
         let sampledAt: String
         let cached: Bool
+
+        var expiresAt: Date? {
+            guard !cached else { return nil }
+            let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            let observed = (try? Date(sampledAt, strategy: fractional))
+                ?? (try? Date(sampledAt, strategy: .iso8601))
+            return observed?.addingTimeInterval(lifetime)
+        }
+
+        func isCached(at now: Date) -> Bool {
+            if value == "—", sampledAt.isEmpty, !cached { return false }
+            guard let end = expiresAt else { return true }
+            let remaining = end.timeIntervalSince(now)
+            return remaining <= 0 || remaining > lifetime + 60
+        }
+    }
+
+    // A sandboxed extension's Foundation home URL points to its container.
+    // The only file entitlement is the projection in the account's real home.
+    private static func projectionURL() -> URL? {
+        var record = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        var storage = [CChar](repeating: 0, count: 16_384)
+        return storage.withUnsafeMutableBufferPointer { buffer in
+            guard let bytes = buffer.baseAddress,
+                  getpwuid_r(getuid(), &record, bytes, buffer.count, &result) == 0,
+                  let path = result?.pointee.pw_dir else { return nil }
+            return URL(fileURLWithFileSystemRepresentation: path, isDirectory: true, relativeTo: nil)
+                .appendingPathComponent("Library/Application Support/AgentQuotaBar/widget-values.json")
+        }
     }
 
     static func load() -> Snapshot? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let url = home.appendingPathComponent("Library/Application Support/AgentQuotaBar/widget-values.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = projectionURL(),
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, size <= 256 * 1024,
+              let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Snapshot.self, from: data)
     }
 }
@@ -54,19 +93,33 @@ struct AgentQuotaWidgetView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 4 : 6) {
-            Text("额度概览")
-                .font(.headline)
-                .foregroundStyle(colorScheme == .dark ? Color(red: 134/255, green: 198/255, blue: 189/255) : Color(red: 11/255, green: 107/255, blue: 94/255))
+        let limit = family == .systemSmall ? 5 : 7
+        let extra = max(entry.snapshot.providers.count - limit, 0)
+        VStack(alignment: .leading, spacing: entry.snapshot.providers.count >= 6 ? 3 : 4) {
+            HStack {
+                Text("额度概览")
+                    .font(.headline)
+                    .foregroundStyle(colorScheme == .dark ? Color(red: 134/255, green: 198/255, blue: 189/255) : Color(red: 11/255, green: 107/255, blue: 94/255))
+                if extra > 0 {
+                    Spacer(minLength: 2)
+                    Text("+\(extra)").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel("另有 \(extra) 项服务")
+                }
+            }
             Divider()
             if entry.snapshot.providers.isEmpty {
                 Text("打开 Agent 额度以刷新").font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(entry.snapshot.providers, id: \.id) { provider in
+            ForEach(entry.snapshot.providers.prefix(limit), id: \.id) { provider in
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(provider.name).fontWeight(.medium)
                     Spacer(minLength: 2)
-                    Text(provider.value + (provider.cached ? "（缓存）" : ""))
+                    if provider.isCached(at: entry.date) {
+                        Image(systemName: "clock")
+                            .accessibilityLabel("缓存")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(provider.value)
                         .monospacedDigit()
                         .help(provider.sampledAt)
                 }
@@ -96,6 +149,7 @@ struct AgentQuotaWidget: Widget {
     }
 }
 
+#if !AQB_WIDGET_TEST
 @available(macOS 14.0, *)
 @main
 struct AgentQuotaWidgetBundle: WidgetBundle {
@@ -103,3 +157,4 @@ struct AgentQuotaWidgetBundle: WidgetBundle {
         AgentQuotaWidget()
     }
 }
+#endif

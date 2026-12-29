@@ -164,6 +164,8 @@ fn comparison(row: &Value, old: &Value) -> Value {
         || old["balanceUnit"] != row["balanceUnit"]
         || row["lowerBound"] == true
         || old["lowerBound"] == true
+        || row["overnightTotals"].is_object()
+        || old["overnightTotals"].is_object()
     {
         return Value::Null;
     }
@@ -228,19 +230,58 @@ fn decorate(row: &mut Value, first: &Value, previous: &Value) {
             .any(|n| n.as_i64().is_some_and(|v| v > 0));
     row["hasQuotaSpend"] = json!(spent);
     row["observedZero"] = json!(observed_zero);
-    row["consumptionPercent"] = json!(consumption(row, &all));
+    if let Some(obj) = row.as_object_mut() {
+        obj.remove("accountScope");
+    }
+    // Inactive window baselines are retained only for accounts sampled
+    // today. Different accounts do not share a quota denominator.
+    let multiple = row["windowSamples"]
+        .as_object()
+        .is_some_and(|m| !m.is_empty());
+    if multiple {
+        let window = period(&all)
+            .and_then(|k| k.strip_prefix("周期："))
+            .unwrap_or_default();
+        row["accountScope"] = if window.is_empty() {
+            json!("多账户")
+        } else {
+            json!(format!("多账户 · {window}"))
+        };
+        row["consumptionPercent"] = Value::Null;
+    } else {
+        if row["openingBalances"]
+            .as_object()
+            .is_some_and(|m| m.len() > 1)
+        {
+            row["accountScope"] = json!("多钱包");
+        }
+        row["consumptionPercent"] = json!(consumption(row, &all));
+    }
     let mut items = vec![];
+    let mut estimates = vec![];
     for (unit, &n) in &all {
         if n > 0.
             && (matches!(unit.as_str(), "积分" | "额度")
                 || unit.len() == 3 && unit.bytes().all(|b| b.is_ascii_uppercase()))
         {
-            items.push(amount(n, unit, false))
+            let mut item = amount(n, unit, false);
+            if let Some(delta) =
+                number(&row["overnightTotals"][unit]).filter(|v| *v > 0. && *v <= n)
+            {
+                item.0.insert(0, '≈');
+                item.2.insert(0, '≈');
+                estimates.push(format!("含跨日估算 {}", amount(delta, unit, false).2));
+            }
+            items.push(item)
         }
     }
     if let Some(key) = period(&all) {
         if all[key] > 0. {
-            items.push(amount(all[key], key, floor.is_some()));
+            if multiple {
+                items.push(amount(all[key], "个百分点", false));
+            } else {
+                items.push(amount(all[key], key, floor.is_some()));
+            }
         } else if observed_zero {
             items.push(("0%".into(), String::new(), "0%".into()));
         }
@@ -285,7 +326,11 @@ fn decorate(row: &mut Value, first: &Value, previous: &Value) {
     row["consumedNumber"] = json!(num);
     row["consumedUnit"] = json!(unit);
     row["displayConsumed"] = json!(display);
-    row["consumptionLines"] = json!(items.iter().map(|v| &v.2).collect::<Vec<_>>());
+    row["consumptionLines"] = json!(items
+        .iter()
+        .map(|v| &v.2)
+        .chain(estimates.iter())
+        .collect::<Vec<_>>());
     let (n, u, display) =
         if let (Some(n), Some(u)) = (number(&row["balance"]), row["balanceUnit"].as_str()) {
             amount(n, u, false)
@@ -315,9 +360,33 @@ fn decorate(row: &mut Value, first: &Value, previous: &Value) {
 }
 
 /// Returns a full rolling index, while month() determines the visible date grid.
-/// Level 0 absent, 1 observed zero, 2/3/4 light to dark, 5 positive without a denominator.
+/// Level 0 unknown, 1 observed zero, 2/3/4 light to dark, 5 positive without a denominator.
+/// A balance without a baseline and local Token counts are independent of quota spend.
 pub fn history_days(history: &Value, local: &Value, config: &Value) -> Value {
-    let keys = calendar::keys(Local::now().date_naive(), RETENTION_DAYS);
+    into_history_days(history.clone(), local, config)
+}
+
+/// The worker already owns the decoded archive. Consume its rows, decorating
+/// each once, while keeping yesterday's published entries available by reference.
+pub fn into_history_days(mut history: Value, local: &Value, config: &Value) -> Value {
+    let rows = history
+        .get_mut("entries")
+        .map(Value::take)
+        .unwrap_or(history);
+    let mut buckets: BTreeMap<_, Vec<Value>> =
+        calendar::keys(Local::now().date_naive(), RETENTION_DAYS)
+            .into_iter()
+            .map(|day| (day, Vec::new()))
+            .collect();
+    if let Value::Array(rows) = rows {
+        for row in rows {
+            if row["provider"].is_string() {
+                if let Some(bucket) = buckets.get_mut(text(&row["date"])) {
+                    bucket.push(row);
+                }
+            }
+        }
+    }
     let order: Vec<_> = array(&config["providerOrder"])
         .iter()
         .filter_map(Value::as_str)
@@ -331,19 +400,9 @@ pub fn history_days(history: &Value, local: &Value, config: &Value) -> Value {
             "claude",
         ])
         .collect();
-    let rows = if history.is_array() {
-        array(history)
-    } else {
-        array(&history["entries"])
-    };
     let mut output = json!({});
-    let mut previous = BTreeMap::new();
-    for key in keys {
-        let mut entries: Vec<_> = rows
-            .iter()
-            .filter(|r| r["date"] == key && r["provider"].is_string())
-            .cloned()
-            .collect();
+    let mut yesterday: Option<String> = None;
+    for (key, mut entries) in buckets {
         entries.sort_by_key(|r| {
             order
                 .iter()
@@ -351,19 +410,25 @@ pub fn history_days(history: &Value, local: &Value, config: &Value) -> Value {
                 .unwrap_or(usize::MAX)
         });
         let mut observed = BTreeSet::new();
-        entries.retain(|r| observed.insert(r["provider"].clone().to_string()));
-        let mut current = BTreeMap::new();
+        entries.retain(|r| observed.insert(text(&r["provider"]).to_owned()));
+        let previous: BTreeMap<_, _> = yesterday
+            .as_ref()
+            .into_iter()
+            .flat_map(|d| array(&output[d]["entries"]))
+            .map(|row| (text(&row["provider"]), row))
+            .collect();
         let first = if enabled(config, "codex") {
             &local[&key]["firstWeekly"]
         } else {
             &Value::Null
         };
         for row in &mut entries {
-            let id = text(&row["provider"]).to_owned();
-            decorate(row, first, previous.get(&id).unwrap_or(&Value::Null));
-            current.insert(id, row.clone());
+            let old = previous
+                .get(text(&row["provider"]))
+                .copied()
+                .unwrap_or(&Value::Null);
+            decorate(row, first, old);
         }
-        previous = current;
         let active = entries.iter().any(|r| r["hasQuotaSpend"] == true);
         let ratios: Vec<_> = entries
             .iter()
@@ -383,7 +448,17 @@ pub fn history_days(history: &Value, local: &Value, config: &Value) -> Value {
             _ if entries.iter().any(|r| r["observedZero"] == true) => 1,
             _ => 0,
         };
-        output[&key] = json!({"entries":entries,"active":active,"level":level,"average":average,"local":local[&key]});
+        let remaining_only = level == 0
+            && entries
+                .iter()
+                .any(|r| !text(&r["remainingNumber"]).is_empty());
+        let mut day = json!({
+            "active": active, "level": level, "average": average,
+            "remainingOnly": remaining_only, "local": local[&key]
+        });
+        day["entries"] = Value::Array(entries);
+        output[&key] = day;
+        yesterday = Some(key);
     }
     output
 }

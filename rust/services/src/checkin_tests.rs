@@ -195,6 +195,43 @@ fn failed_provider_retries_only_after_cooldown_with_no_raw_errors() {
     assert_eq!(status["results"]["workbuddy"], "无签到");
 }
 #[test]
+fn mixed_receipt_summary_expires_at_local_midnight() {
+    let (_dir, path) = setup();
+    let t = Local
+        .with_ymd_and_hms(2026, 12, 29, 23, 59, 59)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    run_with_clock(&path, "manual", &|| t, &mut |_, _, guard| {
+        assert!(guard("trae"));
+        Ok(json!({"results":[
+            {"provider":"trae","status":"ok","points":10},
+            {"provider":"workbuddy","status":"failed"}
+        ]}))
+    })
+    .unwrap();
+    let mut cfg = read_config(&path).unwrap();
+    let summary = "Trae +10 · WorkBuddy 失败";
+    assert_eq!(checkin_status(&cfg, t)["statusText"], summary);
+    let next = checkin_status(&cfg, t + 1);
+    assert_eq!(next["statusText"], "今日待签到");
+    assert_eq!(next["results"]["trae"], "待签到");
+    assert_eq!(next["results"]["workbuddy"], "待签到");
+    assert_eq!(next["canClaim"], true);
+
+    // A new attempt can start before it replaces yesterday's receipt.
+    cfg["checkin"]["lastAttempt"] = json!(iso(t + 1));
+    assert_eq!(checkin_status(&cfg, t + 1)["statusText"], "今日待签到");
+    // Older reports lack resultDate but have a timestamp for the attempt.
+    cfg["checkin"].as_object_mut().unwrap().remove("resultDate");
+    cfg["checkin"]["lastAttempt"] = json!(iso(t));
+    assert_eq!(checkin_status(&cfg, t)["results"]["trae"], "结果待确认");
+    cfg["checkin"].as_object_mut().unwrap().remove("claimDates");
+    assert_eq!(checkin_status(&cfg, t)["statusText"], summary);
+    assert_eq!(checkin_status(&cfg, t + 1)["statusText"], "今日待签到");
+}
+
+#[test]
 fn revoked_login_does_not_write_old_result() {
     let (_dir, path) = setup();
     let t = fixed(NOW);
@@ -328,6 +365,25 @@ fn mismatched_accounts_never_reach_a_claim_callback() {
     }
     assert_eq!(checkin_status(&cfg, t)["results"]["trae"], "请重新选择账户");
 }
+#[test]
+fn only_due_doubao_worker_waits_for_both_client_deadlines() {
+    let (_dir, path) = setup();
+    let at = fixed("2026-12-29T01:00:00Z");
+    let wait = |mode: &str, time| checkin_lock_timeout(&path, mode, &|| time);
+    assert_eq!(wait("manual", at), Duration::ZERO);
+    assert_eq!(wait("auto", at), Duration::ZERO);
+    assert_eq!(wait("background", at - 1), Duration::ZERO);
+    let timeout = wait("background", at);
+    assert!(timeout > Duration::from_secs(2 * 36));
+    assert_eq!(timeout, Duration::from_secs(80));
+    run_with_clock(&path, "background", &|| at, &mut |_, _, guard| {
+        assert!(guard("doubao"));
+        Ok(ok())
+    })
+    .unwrap();
+    assert_eq!(wait("background", at + 3600), Duration::ZERO);
+}
+
 #[test]
 fn due_background_waits_for_foreground_then_revalidates_once() {
     let t = fixed("2026-12-29T01:00:00Z");
@@ -646,4 +702,125 @@ fn first_account_card_keeps_the_single_account_receipt() {
     assert_eq!(state(&cfg), "已签到");
     cfg["providers"]["workbuddy"]["accounts"][0]["fromSingleAccount"] = json!(false);
     assert_eq!(state(&cfg), "其他账户已处理");
+}
+
+#[test]
+fn a_changed_sibling_cannot_overwrite_or_discard_the_other_receipt() {
+    let t = fixed(NOW);
+    for reserved in [false, true] {
+        let (_dir, path) = setup();
+        let report = run_with_clock(&path, "manual", &|| t, &mut |cfg, ids, guard| {
+            assert_eq!(ids, ["trae", "workbuddy"]);
+            assert!(guard("trae"));
+            if reserved {
+                assert!(guard("workbuddy"));
+                save_config(
+                    &path,
+                    cfg,
+                    &json!({"providers.workbuddy.token":"other-fixture"}),
+                )?;
+            } else {
+                save_config(&path, cfg, &json!({"providers.workbuddy.enabled":false}))?;
+            }
+            assert!(!guard("workbuddy"));
+            Ok(
+                json!({"results":[{"provider":"trae","status":"ok","points":5},
+                      {"provider":"workbuddy","status":"ok","points":99,"streak":88}]}),
+            )
+        })
+        .unwrap();
+        assert_eq!(list(&report["results"]).len(), 1);
+        assert_eq!(report["results"][0]["provider"], "trae");
+        let cfg = read_config(&path).unwrap();
+        assert_eq!(cfg["checkin"]["results"]["trae"], "ok");
+        assert_ne!(cfg["checkin"]["results"]["workbuddy"], "ok");
+        assert_eq!(cfg["checkin"]["workbuddyStreak"], 0);
+        assert!(!text(&cfg["checkin"], "lastSummary").contains("+99"));
+        let state = checkin_status(&cfg, t);
+        assert_eq!(state["results"]["trae"], "已签到");
+        if reserved {
+            assert_eq!(cfg["checkin"]["claimDates"]["workbuddy"], day(t));
+            assert_eq!(state["results"]["workbuddy"], "其他账户已处理");
+        } else {
+            assert_eq!(state["results"]["workbuddy"], "已停用");
+        }
+        run_with_clock(&path, "manual", &|| t, &mut no).unwrap();
+    }
+}
+
+#[test]
+fn suspended_doubao_never_advertises_a_working_schedule() {
+    let (_dir, path) = setup();
+    let t = fixed(NOW);
+    for (key, value, reason) in [
+        ("enabled", json!(false), "停用"),
+        ("cookie", json!(""), "登录"),
+    ] {
+        let mut cfg = read_config(&path).unwrap();
+        cfg["providers"]["doubao"][key] = value;
+        let state = checkin_status(&cfg, t);
+        assert_eq!(state["doubaoEnabled"], true);
+        assert!(text(&state, "doubaoStatus").contains(reason));
+        assert!(!doubao_due(&cfg, t));
+    }
+}
+
+#[test]
+fn legacy_doubao_evidence_blocks_only_the_matching_beijing_day() {
+    let (_dir, path) = setup();
+    let t = fixed("2026-12-29T16:00:10Z");
+    let mut cfg = read_config(&path).unwrap();
+    cfg["checkin"]["hour"] = json!(0);
+    cfg["checkin"]["resultDate"] = json!(day(t));
+    cfg["checkin"]["lastAttempt"] = json!(iso(t));
+    cfg["checkin"]["results"]["doubao"] = json!("ok");
+    assert!(!doubao_due(&cfg, t));
+    assert!(doubao_due(&cfg, t + 86400));
+    assert_ne!(checkin_status(&cfg, t)["doubaoStatus"], "今日已签");
+    for (key, val) in [
+        ("lastAttempt", json!(iso(t - 20))),
+        ("lastAttempt", json!(iso(t + 1))),
+        ("lastAttempt", json!(day(t))),
+        ("lastAttempt", json!("broken")),
+        ("resultDate", json!(day(t + 86400))),
+        ("results", json!({"doubao":"failed"})),
+        ("resultOwners", json!({"doubao":["","other"]})),
+    ] {
+        let mut bad = cfg.clone();
+        bad["checkin"][key] = val;
+        assert!(doubao_due(&bad, t), "{key}");
+    }
+    let mut switched = cfg.clone();
+    switched["providers"]["doubao"]["quotaRevision"] = json!("new");
+    switched["checkin"]["doubao"]["revision"] = json!("new");
+    assert!(doubao_due(&switched, t));
+    fs::write(&path, cfg.to_string()).unwrap();
+    run_with_clock(&path, "background", &|| t, &mut no).unwrap();
+    run_with_clock(&path, "manual", &|| t, &mut |_, ids, _| {
+        assert_eq!(ids, ["trae", "workbuddy"]);
+        Ok(json!({"results":[]}))
+    })
+    .unwrap();
+    assert_eq!(
+        read_config(&path).unwrap()["checkin"]["doubao"]["state"],
+        "unconfirmed"
+    );
+    run_with_clock(&path, "background", &|| t, &mut no).unwrap();
+}
+
+#[test]
+fn upgrading_a_matching_receipt_reserves_without_claiming_success() {
+    let (_dir, path) = setup();
+    let now = Utc::now().timestamp();
+    let mut cfg = read_config(&path).unwrap();
+    cfg["checkin"]["doubao"]["start"] = json!(beijing_day(now));
+    cfg["checkin"]["resultDate"] = json!(day(now));
+    cfg["checkin"]["lastAttempt"] = json!(iso(now));
+    cfg["checkin"]["results"]["doubao"] = json!("already");
+    fs::write(&path, cfg.to_string()).unwrap();
+    let loaded = load_config(&path).unwrap();
+    assert_eq!(loaded["checkin"]["doubao"]["date"], beijing_day(now));
+    assert_eq!(loaded["checkin"]["doubao"]["state"], "unconfirmed");
+    assert_eq!(loaded["checkin"]["results"]["doubao"], "");
+    assert_eq!(load_config(&path).unwrap(), loaded);
 }

@@ -124,6 +124,10 @@ pub fn safe_failure(id: &str, raw: &str) -> &'static str {
         "请展开豆包侧栏"
     } else if has(&["429", "请求过于频繁", "限流"]) {
         "请求过于频繁"
+    } else if id == "opencode" && has(&["go 额度访问受限"]) {
+        "Go 额度访问受限"
+    } else if id == "opencode" && has(&["go 密钥无效"]) {
+        "Go 密钥无效"
     } else if has(&["403", "forbidden", "访问受限"]) {
         "访问受限"
     } else if is_authentication_error(&message) {
@@ -490,9 +494,21 @@ pub fn save_cache(dir: &Path, snap: &Value) -> Result<(), String> {
 }
 pub fn save_widget(dir: &Path, cfg: &Value, snap: &Value) -> Result<(), String> {
     let filtered = current_accounts(cfg, snap);
-    let rows:Vec<_>=list(&filtered["providers"]).iter().filter(|r|visible(cfg,r)).map(|r|json!({
-        "id":r["id"],"name":r["name"],"value":provider_presentation(cfg,r)["riskDescription"],"sampledAt":text(r,"sampledAt"),"cached":cached(r)
-    })).collect();
+    let source = list(&filtered["providers"]);
+    let rows: Vec<_> = display_order(cfg, &filtered)
+        .into_iter()
+        .filter_map(|id| source.iter().find(|r| r["id"] == id && visible(cfg, r)))
+        .map(|r| {
+            let name = text(r, "name");
+            json!({
+                "id":r["id"],
+                "name":if name.is_empty() { text(r, "id") } else { name },
+                "value":provider_presentation(cfg,r)["riskDescription"],
+                "sampledAt":string(sampled(&filtered, r)),
+                "cached":cached(r) || filtered["isOffline"] == true
+            })
+        })
+        .collect();
     files::write(
         &dir.join("widget-values.json"),
         json!({"providers":rows}).to_string().as_bytes(),

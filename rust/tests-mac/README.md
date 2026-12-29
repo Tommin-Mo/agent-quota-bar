@@ -87,12 +87,12 @@ rust/tests-mac/release-cycle.sh "$PID"
 
 脚本先离线测试并编译 release 工具，再执行 12 次额度概览开合，每次停留 350 毫秒，关闭后等待 2 秒。只有完整观察到 12 次显示、关闭及空闲采样才会输出基线、峰值与末次空闲的物理占用（MiB）。失败会保留原始日志和样本，不会重新点击。
 
-旧的 `status bar not ready` 表示本次查询没有拿到 AXExtrasMenuBar。它本身不能证明应用删除了状态栏按钮。工具遇到此属性缺失或暂时没有子项时，每隔 40 毫秒重新核对进程身份并获取新的 AX 引用，最多查询 11 次。stderr 的 `status_lookups` 和 `lookup_ms` 记录额外查找，查找耗时单列，不计入 AXPress 后的开窗耗时。等待中若概览状态改变、目标不唯一、权限失效或 AX 动作报错，立即停止。
+旧的 `status bar not ready` 表示本次查询没有拿到 AXExtrasMenuBar。它本身不能证明应用删除了状态栏按钮。工具在发出动作之前遇到此属性缺失、暂时没有子项、失效引用或临时通信失败时，每隔 40 毫秒重新核对进程身份并获取新的 AX 引用，最多查询 11 次。stderr 的 `status_lookups` 和 `lookup_ms` 记录额外查找，查找耗时单列，不计入 AXPress 后的开窗耗时。等待中若概览状态改变、目标不唯一、权限失效或 AX 动作报错，立即停止。
 
 
 ## 生产版只读验收
 
-用户明确授权真机验收后，可以在首个参数使用 `--installed-readonly`。只接受明确 PID，目标必须是 `/Applications/AgentQuotaBar.app/Contents/MacOS/AgentQuotaBar`，通过动态、静态及嵌套代码签名检查，签名和包标识均为 `com.tommin.agentquotabar`，签名元数据要求生产版、Rust、build 81。签名检查验证本机 ad-hoc 包完整性，不能证明发布者身份。工具不自动搜索或启动目标。默认 QA 和生产只读模式互斥。
+用户明确授权真机验收后，可以在首个参数使用 `--installed-readonly`。只接受明确 PID，目标必须是 `/Applications/AgentQuotaBar.app/Contents/MacOS/AgentQuotaBar`，通过动态、静态及嵌套代码签名检查，签名和包标识均为 `com.tommin.agentquotabar`，签名元数据要求生产版、Rust、build 83。签名检查验证本机 ad-hoc 包完整性，不能证明发布者身份。工具不自动搜索或启动目标。默认 QA 和生产只读模式互斥。
 
 ```sh
 "$Q" --installed-readonly "$PID" sample 60 100
@@ -110,3 +110,5 @@ rust/tests-mac/release-cycle.sh "$PID"
 ### 打开耗时
 
 `cycle` 的 `ax_open_ms` 从发送 AXPress 开始，到目标窗口能从辅助功能树读到为止。包括 `ax_press_ms`（动作调用返回）和 `ax_wait_ms`（随后等到窗口可见）。调用返回前就可能执行应用代码。该计时无法直接反映屏幕首帧、帧率或动画结束。窗口定位和签名检查在计时范围外。首次与重复打开分列。采样列同时报告物理占用和 RSS，两者不要相加。
+
+窗口关闭时，系统可能先返回待释放的窗口引用，读取标题时该引用已经失效。此时只在原有 3 秒内再读一次窗口树并核对预期状态。失效引用不能证明窗口已关闭，验证程序不会重发点击。进程不匹配、授权异常或目标不唯一仍立即终止。

@@ -39,6 +39,7 @@ fn decode(bytes: &[u8]) -> io::Result<Value> {
         }
         for k in [
             "dailyTotals",
+            "overnightTotals",
             "windowEnds",
             "windowResets",
             "windowSamples",
@@ -159,6 +160,7 @@ pub(crate) fn record_at(
         .any(|(p, _, _)| matches!(text(&p["id"]), "deepseek" | "trae" | "workbuddy"))
         .then(|| store::lock(&dir.join("usage.json")))
         .transpose()?;
+    let mut accepted = Vec::new();
     update_history(dir, now, |rows| {
         for &(p, raw, t) in &samples {
             let id = text(&p["id"]);
@@ -186,6 +188,10 @@ pub(crate) fn record_at(
             if !update_sample(&mut row, p, prior, t.timestamp_millis() as f64) {
                 continue;
             }
+            if usage_lock.is_some() {
+                let overnight = number(&row["walletSamples"][identity(p)]["overnight"]);
+                accepted.push((p, raw, t, overnight));
+            }
             row["updatedAt"] = json!(raw);
             if let Some(i) = index {
                 rows[i] = row
@@ -195,7 +201,7 @@ pub(crate) fn record_at(
         }
     })?;
     if usage_lock.is_some() {
-        record_usage(dir, &samples, &today)?;
+        record_usage(dir, &accepted, &today)?;
     }
     Ok(())
 }
@@ -287,8 +293,6 @@ fn update_sample(row: &mut Value, p: &Value, prior: &Value, ms: f64) -> bool {
         for key in [
             "windows",
             "windowEnds",
-            "balance",
-            "consumed",
             "referenceWindow",
             "balanceUnit",
             "identity",
@@ -363,14 +367,29 @@ fn update_sample(row: &mut Value, p: &Value, prior: &Value, ms: f64) -> bool {
         return false;
     }
 
-    let wallet = dated_wallet(row, &who)
-        .or_else(|| dated_wallet(prior, &who))
-        .unwrap_or(&Value::Null);
-    let last_counter = number(&wallet["consumed"]).or_else(|| number(&row["consumed"]));
+    let current = dated_wallet(row, &who).or_else(|| (same && existed).then_some(&*row));
+    let yesterday = dated_wallet(prior, &who)
+        .or_else(|| (prior["identity"] == who).then_some(prior))
+        .filter(|w| {
+            // Old ledgers have only the final provider timestamp (or date).
+            // New rows carry a separate sampling time for each wallet.
+            let sampled = number(&w["sampledAtMs"])
+                .or_else(|| stamp(text(&prior["updatedAt"])).map(|t| t.timestamp_millis() as f64));
+            sampled.is_none_or(|at| (0.0..=86_400_000.).contains(&(ms - at)))
+        });
+    let crossing = current.is_none() && yesterday.is_some();
+    let wallet = current.or(yesterday).unwrap_or(&Value::Null);
+    let mut overnight = current.and_then(|w| number(&w["overnight"]));
+    let last_counter = number(&wallet["consumed"]);
     // The identity includes currency. Coming back to an earlier account
     // must use that wallet's sample, never the last selected currency.
-    let wallet_balance = number(&wallet["balance"]);
-    let last_balance = wallet_balance.or_else(|| number(&row["balance"]));
+    let last_balance = number(&wallet["balance"]);
+    // Only the same wallet's last reading can tell us which credits lapsed.
+    // A monotonic counter still measures spending across the expiry.
+    let expired = id == "workbuddy"
+        && wallet["packageExpiresAt"]
+            .as_i64()
+            .is_some_and(|end| end > 0 && end <= ms as i64);
     let mut deltas = Vec::new();
     if let (Some(value), Some(last)) = (consumed, last_counter) {
         if value >= last {
@@ -388,7 +407,6 @@ fn update_sample(row: &mut Value, p: &Value, prior: &Value, ms: f64) -> bool {
         "积分"
     });
     if let Some(b) = balance {
-        let changed = !row["balanceUnit"].is_null() && row["balanceUnit"] != unit;
         // Identity includes the currency. The opening must cover the first
         // debit after midnight and survive switching away and back.
         if row["openingBalances"][&who].is_null() {
@@ -396,7 +414,10 @@ fn update_sample(row: &mut Value, p: &Value, prior: &Value, ms: f64) -> bool {
         }
         row["balanceUnit"] = json!(unit);
         // Campaign credits can expire or be granted. Never infer Doubao spending from a wallet.
-        if (!changed || wallet_balance.is_some())
+        if expired && deltas.is_empty() {
+            row["incompletePackageSpend"] = json!(true);
+        }
+        if !expired
             && (id != "doubao" || consumed.is_some())
             && ((last_counter.is_none() && consumed.is_none()) || currency.is_some())
         {
@@ -404,11 +425,34 @@ fn update_sample(row: &mut Value, p: &Value, prior: &Value, ms: f64) -> bool {
                 deltas.push((unit.to_owned(), (before - b).max(0.)))
             }
         }
-        row["walletSamples"][&who] = json!({"date":row["date"],"balance":b,"consumed":consumed});
-    } else if let Some(count) = consumed {
-        // Trae can report consumed_amount without total_amount. Advance this
-        // wallet even then, or the next sample bills the previous delta again.
-        row["walletSamples"][&who] = json!({"date":row["date"],"consumed":count});
+    }
+    // A balance or lifetime counter straddling midnight is a net change,
+    // not a precise daily bill. Retain the established totals and identify
+    // the estimated portion in both ledgers, once per wallet.
+    if crossing {
+        for (key, delta) in deltas.iter().filter(|(_, d)| *d > 0.) {
+            let before = number(&row["overnightTotals"][key]).unwrap_or_default();
+            row["overnightTotals"][key] = json!(before + delta);
+            if (id == "deepseek" && key == unit)
+                || (matches!(id, "workbuddy" | "trae") && key == "积分" && consumed.is_some())
+            {
+                overnight = Some(*delta);
+            }
+        }
+    }
+    if balance.is_some() || consumed.is_some() {
+        // A counter-only reading still advances the wallet.
+        let mut sample = json!({"date":row["date"],"sampledAtMs":ms as i64,
+            "balance":balance,"consumed":consumed});
+        if id == "workbuddy" {
+            if let Some(end) = p["packageExpiresAt"].as_i64().filter(|n| *n > 0) {
+                sample["packageExpiresAt"] = json!(end);
+            }
+        }
+        if let Some(n) = overnight {
+            sample["overnight"] = json!(n);
+        }
+        row["walletSamples"][&who] = sample;
     }
     if row["referenceWindow"].is_null() && !used.is_empty() {
         let primary = primary_metric(p).map(|m| text(&m["label"])).unwrap_or("");
@@ -503,6 +547,15 @@ fn update_sample(row: &mut Value, p: &Value, prior: &Value, ms: f64) -> bool {
                 .saturating_add(1));
         }
     }
+    // Zero in a different interval cannot establish zero for an incomplete
+    // day. Keep any positive debits observed before or after the expiry.
+    if row["incompletePackageSpend"] == true && number(&row["dailyTotals"]["积分"]) == Some(0.) {
+        row["dailyTotals"].as_object_mut().unwrap().remove("积分");
+        if row["deltaUnit"] == "积分" {
+            row["dailyDelta"] = Value::Null;
+            row["deltaUnit"] = Value::Null;
+        }
+    }
     row["windowEnds"] = json!(next_ends);
     row["windows"] = json!(baseline);
     row["identity"] = json!(who);
@@ -550,15 +603,12 @@ fn read_usage(dir: &Path, today: &str, repair: bool) -> io::Result<Value> {
     Ok(json!({"day":today}))
 }
 
-fn record_usage(
-    dir: &Path,
-    samples: &[(&Value, &str, chrono::DateTime<Local>)],
-    today: &str,
-) -> io::Result<()> {
+type UsageSample<'a> = (&'a Value, &'a str, chrono::DateTime<Local>, Option<f64>);
+fn record_usage(dir: &Path, samples: &[UsageSample<'_>], today: &str) -> io::Result<()> {
     let file = dir.join("usage.json");
     let mut state = read_usage(dir, today, true)?;
     let mut changed = false;
-    for &(p, raw, t) in samples {
+    for &(p, raw, t, overnight) in samples {
         let id = text(&p["id"]);
         let key = match id {
             "deepseek" => "lastBalance",
@@ -592,11 +642,32 @@ fn record_usage(
         } else {
             reading - last
         };
-        let spent = number(&state["spentByIdentity"][&k]).unwrap_or_default() + diff.max(0.);
+        let prior_spent = number(&state["spentByIdentity"][&k]);
+        let first = prior_spent.is_none() && state["readingByIdentity"][&k].is_null();
+        if first {
+            if let Some(n) = overnight.filter(|n| *n > 0.) {
+                if !state["overnightByIdentity"].is_null()
+                    && !state["overnightByIdentity"].is_object()
+                {
+                    return Err(store::invalid());
+                }
+                state["overnightByIdentity"][&k] = json!(n);
+            }
+        }
+        let estimate = number(&state["overnightByIdentity"][&k]);
+        let spent = prior_spent.unwrap_or_default()
+            + if first {
+                estimate.unwrap_or_default()
+            } else {
+                diff.max(0.)
+            };
         if !spent.is_finite() {
             return Err(store::invalid());
         }
         state[id] = json!({(key):reading,"spent":spent,"identity":who,"updatedAt":raw});
+        if let Some(n) = estimate {
+            state[id]["overnight"] = json!(n);
+        }
         state["readingByIdentity"][&k] = json!(reading);
         state["spentByIdentity"][&k] = json!(spent);
         changed = true;
@@ -624,6 +695,11 @@ pub fn spending(dir: &Path, snapshot: &Value) -> io::Result<Value> {
             })
         {
             out[id] = json!(spent);
+            if let Some(n) = number(&state["overnightByIdentity"][format!("{id}:{who}")])
+                .filter(|v| *v > 0. && *v <= spent)
+            {
+                out["overnight"][id] = json!(n);
+            }
         }
     }
     Ok(out)

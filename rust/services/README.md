@@ -19,8 +19,8 @@ Rust 2021 的共享本地服务。调用方传入配置文件路径、快照目�
 
 - `checkin_status(&cfg,now)` 给出 auto/hour/completed/due/statusText/detailText/doubaoEnabled/doubaoStatus/results，results 含 trae 和 workbuddy 的展示文本。只有正式安装版且 due 为 true 时才执行前台自动签到。自动模式用 `next_check(&cfg,now)` 取得下次唤醒时间，账号或设置变更后重新计算。调用 `run_checkin(&config_path,mode,|cfg,only,guard| aqb_providers::checkin_guarded(cfg,&home,only,guard))`，返回 schema/results/refresh/doubaoState 等，之后重读配置。manual 手动，auto 前台到期，background 为唯一注册的每小时任务。仅 background 能处理豆包。使用旧任务标签 com.agentquota.checkin 替换原 LaunchAgent，禁止并行安装两个任务。
 - 同日已完成的服务不会阻塞另一项新启用的任务。无服务明细的旧回执沿用保守防重。时钟回拨不延长冷却，但有效的未来回执和异常预约仍阻止领取。豆包在北京时间到点时优先执行，避免排在慢客户端之后跨日漏签。
-- 所有模式共用 `config.json.checkin.flock`。手动与前台自动任务遇锁立即返回。仅当豆包已到签到时间，后台任务可以在发起任何请求前等待锁最多 60 秒，之后重新核对日期与授权。
-- Trae 和 WorkBuddy 自动签到须已配置登录信息或已显式选用兼容模式。直接调用时在确认可领取后、提交前使用一次 `guard(id)`。兼容模式在启动单家适配前调用。成功时已将预约日期写入 `checkin.claimDates.<id>`，中断后当日也不重发。仅状态查询失败且尚未预约时允许在 30 分钟后自动复查。豆包单独在首次查询前写入旧版兼容的 `checkin.doubao.date` 与 `state=pending`，当日始终不重试。
+- 所有模式共用 `config.json.checkin.flock`。手动与前台自动任务遇锁立即返回。仅当豆包已到签到时间，后台任务可以在发起任何请求前等待锁最多 80 秒（两项串行客户端任务各最多 36 秒，预留调度时间），之后重新核对日期与授权。
+- Trae 和 WorkBuddy 自动签到须已配置登录信息或已显式选用兼容模式。两种模式均在确认可领取后、提交前使用一次 `guard(id)`。兼容适配器通过子进程管道请求许可，只有收到明确允许才继续。成功时已将预约日期写入 `checkin.claimDates.<id>`，中断后当日也不重发。仅状态查询失败且尚未预约时允许在 30 分钟后自动复查。豆包单独在首次查询前写入旧版兼容的 `checkin.doubao.date` 与 `state=pending`，当日始终不重试。
 - `notification_candidates(&cfg,&snap,now)` 给出对象数组。按 path 在投递期间去重，仅在系统成功接收后调用 `mark_notified(&config_path,&candidate)`，返回更新配置。
 - `RefreshScheduler::default()` 的 `record(&cfg,now,full)` 登记已发起的请求。用 `next()` 安排唤醒，用 `full_due(now)` 决定全量或只查 deepseek，`on_open(now,has_snapshot,has_error,in_flight)` 控制打开时刷新。离线时调用 `set_offline(offline,now)`。 `needs_doubao_reader(&cfg)` 判断是否需单独读取。
 - `load_cache(&dir,&cfg)` 返回快照，缓存不存在时返回 null。采集后使用最新配置过滤 `current_accounts(&cfg,&incoming)`，只把本次有效样本交给历史。 `merge_snapshot(&cfg,&previous,&incoming,&only)` 返回快照，额外字段 isOffline/errorMessage，空 only 表示全量刷新。整次采集异常用 `failed_snapshot(&cfg,&previous,&only)` 标记缓存。 `save_cache(&dir,&snap)` 和 `save_widget(&widget_dir,&cfg,&snap)` 均返回 Result<(),String>。

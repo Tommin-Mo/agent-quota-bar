@@ -5,7 +5,7 @@ use crate::{list, metrics, now, string, Error, Result};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -64,7 +64,7 @@ fn preferences(cfg: &Value) -> Result<Value> {
     };
     Ok(json!({"serviceStatusEnabled":false,"providers":{
         "trae":{"enabled":true,"edition":edition},
-        "workbuddy":{"enabled":true,"autoCookie":false}
+        "workbuddy":{"enabled":true}
     }}))
 }
 fn selected(cfg: &Value, filter: &[String]) -> Vec<&'static str> {
@@ -111,7 +111,12 @@ fn completed_pipe(cmd: &mut Command, until: Instant) -> Option<Stdio> {
 
 // None is the existing sampler's explicit yield *before* any provider I/O.
 // It is valid at most once and only for ordinary installed GUI sampling.
-fn output(mut child: Child, until: Instant, allow_defer: bool) -> Result<Option<Value>> {
+fn output(
+    mut child: Child,
+    until: Instant,
+    allow_defer: bool,
+    mut permit: Option<&dyn Fn() -> bool>,
+) -> Result<Option<Value>> {
     let mut bytes = Vec::with_capacity(2048);
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or(INVALID)?;
@@ -140,6 +145,17 @@ fn output(mut child: Child, until: Instant, allow_defer: bool) -> Result<Option<
             let n = stdout.read(&mut buf).map_err(|_| INVALID)?;
             if n == 0 {
                 break;
+            }
+            // A check-in adapter can ask once, before its JSON response.
+            // A read-only run has no permit callback or writable input.
+            if bytes.is_empty() && buf[0] == b'?' {
+                let grant = permit.take().ok_or(INVALID)?;
+                let mut input = child.stdin.take().ok_or(INVALID)?;
+                if n != 1 || Instant::now() >= until || !grant() || Instant::now() >= until {
+                    return Err(INVALID);
+                }
+                input.write_all(b"Y").map_err(|_| INVALID)?;
+                continue;
             }
             if bytes.len() + n > 128 * 1024 {
                 return Err(INVALID);
@@ -212,46 +228,66 @@ fn invoke(cfg: &Value, ids: &[&str], claim: Option<&dyn Fn(&str) -> bool>) -> Re
         return Err(INVALID);
     }
     let client = CLIENT.get().ok_or(UNAVAILABLE)?;
+    invoke_client(client, cfg, ids, claim)
+}
+fn invoke_client(
+    client: &Client,
+    cfg: &Value,
+    ids: &[&str],
+    claim: Option<&dyn Fn(&str) -> bool>,
+) -> Result<Value> {
     let scratch = tempfile::Builder::new()
         .prefix("aqb-client-")
         .tempdir()
         .map_err(|_| UNAVAILABLE)?;
     let selector = scratch.path().join("config.json");
     fs::write(&selector, preferences(cfg)?.to_string()).map_err(|_| UNAVAILABLE)?;
-    let mut cmd = Command::new(&client.command);
-    cmd.arg(&client.adapter)
-        .arg(format!("--only={}", ids.join(",")))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .current_dir(scratch.path())
-        .env_clear()
-        .env(
-            "PATH",
-            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
-        )
-        .env("AGENT_QUOTA_CONFIG", &selector)
-        .env("HOME", &client.home)
-        .env("TMPDIR", std::env::temp_dir());
-    if let Some(guard) = claim {
-        if ids.len() != 1 || !client.installed || !guard(ids[0]) {
+    // Command::spawn keeps its argument vector. Each stage must receive
+    // just its own selector, including after a deferred WorkBuddy sample.
+    let make_command = || {
+        let mut cmd = Command::new(&client.command);
+        cmd.arg(&client.adapter)
+            .arg(format!("--only={}", ids.join(",")))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .current_dir(scratch.path())
+            .env_clear()
+            .env(
+                "PATH",
+                "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+            )
+            .env("AGENT_QUOTA_CONFIG", &selector)
+            .env("HOME", &client.home)
+            .env("TMPDIR", std::env::temp_dir());
+        if claim.is_none() {
+            cmd.env("MallocSpaceEfficient", "1")
+                .env("AQB_SAMPLER_ALLOCATOR", "1");
+        }
+        cmd
+    };
+    let mut cmd = make_command();
+    if claim.is_some() {
+        if ids.len() != 1 || !client.installed {
             return Err(INVALID);
         }
-        // The Rust scheduler has durably reserved this one provider. Never
-        // give the companion --write-config or a Doubao selector.
-        cmd.arg("--checkin");
-    } else {
-        // The sampler removes both variables before launching any client.
-        cmd.env("MallocSpaceEfficient", "1")
-            .env("AQB_SAMPLER_ALLOCATOR", "1");
+        // A failed spawn, offline status check or already-signed response
+        // must not consume the daily submission. Reserve at the write boundary.
+        cmd.arg("--checkin").stdin(Stdio::piped());
     }
     let stage = client.installed && claim.is_none() && ids.contains(&"workbuddy");
     if stage {
         cmd.arg("--defer-workbuddy");
     }
     let until = Instant::now() + Duration::from_secs(36);
-    if let Some(value) = output(cmd.spawn().map_err(|_| UNAVAILABLE)?, until, stage)? {
+    let grant = || claim.is_some_and(|guard| guard(ids[0]));
+    if let Some(value) = output(
+        cmd.spawn().map_err(|_| UNAVAILABLE)?,
+        until,
+        stage,
+        claim.map(|_| &grant as &dyn Fn() -> bool),
+    )? {
         return Ok(value);
     }
     // Resume with a closed input if the helper is unavailable so the other
@@ -260,8 +296,9 @@ fn invoke(cfg: &Value, ids: &[&str], claim: Option<&dyn Fn(&str) -> bool>) -> Re
     if Instant::now() >= until {
         return Err(Error::Timeout);
     }
+    let mut cmd = make_command();
     cmd.arg("--resume-workbuddy").stdin(input);
-    output(cmd.spawn().map_err(|_| UNAVAILABLE)?, until, false)?.ok_or(INVALID)
+    output(cmd.spawn().map_err(|_| UNAVAILABLE)?, until, false, None)?.ok_or(INVALID)
 }
 fn unique<'a>(data: &'a Value, key: &str, id: &str) -> Result<&'a Value> {
     let mut found = list(data).iter().filter(|r| r[key] == id);
@@ -317,14 +354,31 @@ fn reading(data: &Value, id: &str) -> Result<Value> {
         return Err(INVALID);
     }
     let mut out = metrics::base(id, status, meters, string(&row["detail"]));
-    for key in [
-        "account",
-        "headline",
-        "consumed",
-        "plan",
-        "expiresAt",
-        "sampledAt",
-    ] {
+    // The headline is rounded for display. Keep precise numeric observations
+    // separate so balance-only ledgers never subtract two truncated values.
+    for key in ["balance", "consumed"] {
+        if let Some(amount) = row.get(key) {
+            let n = metrics::num(amount)
+                .filter(|n| amount.is_number() && *n >= 0.)
+                .ok_or(INVALID)?;
+            if key == "balance"
+                && (id != "workbuddy"
+                    || out["metrics"][0]["kind"] != "credit"
+                    || out["metrics"][0]["value"].as_f64() != Some(n.floor()))
+            {
+                return Err(INVALID);
+            }
+            out[key] = amount.clone();
+        }
+    }
+    if let Some(raw) = row.get("packageExpiresAt") {
+        let end = raw
+            .as_i64()
+            .filter(|n| id == "workbuddy" && (1..=9_007_199_254_740_991).contains(n))
+            .ok_or(INVALID)?;
+        out["packageExpiresAt"] = json!(end);
+    }
+    for key in ["account", "headline", "plan", "expiresAt", "sampledAt"] {
         if let Some(v) = row
             .get(key)
             .filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.len() < 512))
@@ -380,9 +434,96 @@ mod tests {
         assert_eq!(selected(&cfg, &["workbuddy".to_owned()]), ["workbuddy"]);
         assert!(selected(&cfg, &["codex".to_owned()]).is_empty());
         let p = preferences(&cfg).unwrap();
-        assert_eq!(p["providers"]["workbuddy"]["autoCookie"], false);
+        assert_eq!(p["providers"]["workbuddy"], json!({"enabled": true}));
         assert!(!p.to_string().contains("do-not-export"));
         assert!(invoke(&cfg, &["doubao"], None).is_err());
+    }
+    #[test]
+    fn staged_refresh_resumes_once_with_exactly_one_stage_selector() {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = dir.path().join("fixture.sh");
+        fs::write(
+            &adapter,
+            r#"
+            set -eu
+            [ "$#" = 2 ] || exit 2
+            [ "$1" = --only=trae,workbuddy ] || exit 2
+            [ "$AQB_SAMPLER_ALLOCATOR" = 1 ] || exit 2
+            [ -f "$AGENT_QUOTA_CONFIG" ] || exit 2
+            case "$2" in
+              --defer-workbuddy) touch deferred; exit 75 ;;
+              --resume-workbuddy) test -f deferred; echo '{"schema":1,"resumed":true}' ;;
+              *) exit 2 ;;
+            esac
+        "#,
+        )
+        .unwrap();
+        let client = Client {
+            command: "/bin/sh".into(),
+            adapter,
+            home: dir.path().to_owned(),
+            installed: true,
+        };
+        let reply = invoke_client(&client, &json!({}), &["trae", "workbuddy"], None).unwrap();
+        assert_eq!(reply["resumed"], true);
+    }
+    #[test]
+    fn client_reserves_only_after_status_and_before_the_single_submission() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = Client {
+            command: dir.path().join("missing"),
+            adapter: dir.path().join("protocol.sh"),
+            home: dir.path().to_owned(),
+            installed: true,
+        };
+        let count = std::cell::Cell::new(0);
+        let allow = |id: &str| {
+            assert_eq!(id, "trae");
+            count.set(count.get() + 1);
+            true
+        };
+        let cfg = json!({});
+        let call =
+            |c: &Client, g: &dyn Fn(&str) -> bool| invoke_client(c, &cfg, &["trae"], Some(g));
+        assert!(call(&client, &allow).is_err());
+        assert_eq!(count.get(), 0, "a failed spawn is not a claim");
+        client.command = "/bin/sh".into();
+        fs::write(
+            &client.adapter,
+            r#"echo '{"schema":1,"results":[{"provider":"trae","status":"already"}]}'"#,
+        )
+        .unwrap();
+        let signed = call(&client, &allow).unwrap();
+        assert_eq!(signed["results"][0]["status"], "already");
+        assert_eq!(count.get(), 0);
+        fs::write(&client.adapter, "exit 3").unwrap();
+        assert!(call(&client, &allow).is_err());
+        assert_eq!(count.get(), 0);
+        let prompt = r#"
+            set -eu
+            [ "$2" = "--checkin" ] || exit 2
+            printf '?'
+            permit="$(dd bs=1 count=1 2>/dev/null)"
+            [ "$permit" = Y ] || exit 3
+        "#;
+        fs::write(
+            &client.adapter,
+            format!(
+                r#"{prompt}
+            echo '{{"schema":1,"results":[{{"provider":"trae","status":"ok"}}]}}'"#
+            ),
+        )
+        .unwrap();
+        assert!(call(&client, &|_| false).is_err());
+        assert_eq!(call(&client, &allow).unwrap()["results"][0]["status"], "ok");
+        assert_eq!(count.get(), 1);
+        // A second write request or a lost receipt never frees the first reservation.
+        fs::write(&client.adapter, format!("{prompt}\nprintf '?'\nexit 3")).unwrap();
+        assert!(call(&client, &allow).is_err());
+        assert_eq!(count.get(), 2);
+        fs::write(&client.adapter, format!("{prompt}\nexit 3")).unwrap();
+        assert!(call(&client, &allow).is_err());
+        assert_eq!(count.get(), 3);
     }
     #[test]
     fn a_stage_boundary_is_not_a_failed_refresh_or_a_retry() {
@@ -394,7 +535,12 @@ mod tests {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            output(child, Instant::now() + Duration::from_secs(2), allowed)
+            output(
+                child,
+                Instant::now() + Duration::from_secs(2),
+                allowed,
+                None,
+            )
         };
         assert!(matches!(run("exit 75", true), Ok(None)));
         assert!(run("exit 75", false).is_err());
@@ -424,6 +570,49 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), "8");
+    }
+    #[test]
+    fn workbuddy_history_uses_precise_balance_without_changing_the_headline() {
+        let sample = |balance: f64, value: f64| {
+            json!({"providers":[{"id":"workbuddy","status":"ok","balance":balance,
+                "metrics":[{"kind":"credit","label":"剩余积分","value":value}]}]})
+        };
+        let mut first = sample(12.95, 12.);
+        let second = sample(11.99, 11.);
+        let expiry = 1_900_000_000_000_i64;
+        first["providers"][0]["packageExpiresAt"] = json!(expiry);
+        assert_eq!(
+            reading(&first, "workbuddy").unwrap()["packageExpiresAt"],
+            expiry
+        );
+        for invalid in [
+            json!("123"),
+            json!(false),
+            json!(0),
+            json!(2.5),
+            json!(1e20),
+        ] {
+            let mut bad = first.clone();
+            bad["providers"][0]["packageExpiresAt"] = invalid;
+            assert!(reading(&bad, "workbuddy").is_err());
+        }
+        let balance = |v: &Value| {
+            let row = reading(v, "workbuddy").unwrap();
+            assert_eq!(row["metrics"], v["providers"][0]["metrics"]);
+            aqb_data::remaining_number(&row).unwrap()
+        };
+        assert!((balance(&first) - balance(&second) - 0.96).abs() < 1e-9);
+        for invalid in [
+            json!("12.95"),
+            json!(false),
+            json!(-1),
+            json!(1e20),
+            json!(13.),
+        ] {
+            let mut bad = first.clone();
+            bad["providers"][0]["balance"] = invalid;
+            assert!(reading(&bad, "workbuddy").is_err());
+        }
     }
     #[test]
     fn result_integrity() {

@@ -249,6 +249,17 @@ impl Context<'_> {
         if !snap["providers"].is_array() {
             return Err(failed("snapshot_missing", "暂无缓存，请先在 App 中刷新"));
         }
+        let current = Utc::now();
+        let today = current.with_timezone(&chrono::Local).date_naive();
+        let timestamp = |v: &Value| {
+            chrono::DateTime::parse_from_rfc3339(string(v))
+                .ok()
+                .filter(|t| *t <= current)
+        };
+        let interval = cfg["refreshSeconds"]
+            .as_i64()
+            .unwrap_or(300)
+            .clamp(30, 86400);
         let mut rows = vec![];
         for r in list(&snap["providers"]) {
             let id = string(&r["id"]);
@@ -268,15 +279,32 @@ impl Context<'_> {
             } else {
                 string(&r["name"])
             };
-            rows.push(json!({"id":id,"name":name,"status":status,"presentation":pres}));
+            // load_cache marks every disk read as cached. Only a failed or
+            // overdue observation deserves a warning in the companion UIs.
+            let observed = timestamp(&r["sampledAt"]);
+            let failed = aqb_services::cached_failure(r).is_some();
+            let seconds = match id {
+                "deepseek" => interval.min(60),
+                _ if !aqb_services::PROVIDERS.contains(&id) => 900,
+                _ => interval,
+            };
+            let stale = matches!(status, "ok" | "warn")
+                && (failed
+                    || snap["isOffline"] == true
+                    || observed.is_none_or(|at| {
+                        current.timestamp() - at.timestamp() > seconds
+                            || at.with_timezone(&chrono::Local).date_naive() != today
+                    }));
+            rows.push(
+                json!({"id":id,"name":name,"status":status,"presentation":pres,
+                "sampledAt":observed.map(|t| t.to_rfc3339_opts(SecondsFormat::AutoSi, true)),
+                "cached":r["cached"] == true,"stale":stale,"refreshFailed":failed}),
+            );
         }
-        let timestamp = |v: &Value| {
-            chrono::DateTime::parse_from_rfc3339(string(v))
-                .ok()
-                .map(|t| t.to_rfc3339_opts(SecondsFormat::AutoSi, true))
-        };
+        let stamp =
+            |v: &Value| timestamp(v).map(|t| t.to_rfc3339_opts(SecondsFormat::AutoSi, true));
         Ok(
-            json!({"schema":1,"updatedAt":timestamp(&snap["updatedAt"]),"sampledAt":timestamp(&snap["sampledAt"]),"providers":rows}),
+            json!({"schema":1,"updatedAt":stamp(&snap["updatedAt"]),"sampledAt":stamp(&snap["sampledAt"]),"providers":rows}),
         )
     }
     fn json(&self, args: &Args) -> Result<Value> {

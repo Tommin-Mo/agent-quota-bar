@@ -27,6 +27,81 @@ fn rendered(scene: &Scene, text: &str) -> bool {
         .any(|p| matches!(p, Paint::Text(_, s, ..) if s == text))
 }
 #[test]
+fn account_controls_have_distinct_private_labels_across_pages() {
+    let cfg = cards(7, 1);
+    let mut page = Accounts::new("claude");
+    let mut labels = std::collections::HashSet::new();
+    for n in 1..=7 {
+        if n == 6 {
+            click(&mut page, Action::Page(1), &cfg);
+        }
+        let scene = card_scene(&page, &cfg);
+        let id = format!("card-{n}");
+        for action in [
+            Action::Edit(id.clone()),
+            Action::Remove(id.clone()),
+            Action::Activate(id),
+        ] {
+            if n == 1 && matches!(action, Action::Activate(_)) {
+                continue;
+            }
+            let b = scene.targets.iter().find(|b| b.action == action).unwrap();
+            assert!(labels.insert(b.label.clone()));
+            assert!(b.label.starts_with(&format!("第 {n} 个账户，")));
+            for sensitive in ["团队", "工作", "private", "card-"] {
+                assert!(!b.label.contains(sensitive));
+            }
+        }
+    }
+    click(&mut page, Action::Activate("card-6".into()), &cfg);
+    let scene = card_scene(&page, &cfg);
+    let cancel = scene
+        .targets
+        .iter()
+        .find(|b| b.action == Action::CancelAccount)
+        .unwrap();
+    assert!(cancel.enabled && cancel.label == "第 6 个账户，取消");
+    click(&mut page, cancel.action.clone(), &cfg);
+    assert!(page.pending.is_none());
+}
+#[test]
+fn account_controls_match_settings_switches_without_resizing_hit_areas() {
+    for style in Style::ALL {
+        for dark in [false, true] {
+            let theme = Theme::new(style, dark);
+            for on in [false, true] {
+                let mut cfg = aqb_services::default_config();
+                cfg["providers"]["opencode"]["costEnabled"] = json!(on);
+                let account = Accounts::new("opencode").scene(theme, &cfg, &Value::Null);
+                let settings = crate::settings::Settings {
+                    tab: crate::settings::AUTOMATION_TAB,
+                    login: json!({"status": if on { "enabled" } else { "notRegistered" }, "enabled": on}),
+                    ..Default::default()
+                }.scene(theme, &cfg, &Value::Null, 0);
+                for (scene, action, hit) in [
+                    (&account, op("cost"), rect(514., 169.5, 44., 29.)),
+                    (&settings, Action::LoginItem, rect(702., 495., 42., 32.)),
+                ] {
+                    let target = scene.targets.iter().find(|b| b.action == action).unwrap();
+                    assert_eq!(target.kind, Native::Toggle(on));
+                    assert_eq!(target.rect, hit);
+                    let track = rect(hit.mid_x() - 19., hit.mid_y() - 11., 38., 22.);
+                    let thumb = rect(track.x + if on { 18. } else { 2. }, track.y + 2., 18., 18.);
+                    let edge = if on { theme.accent } else { theme.muted };
+                    assert!(scene.paint.contains(&Paint::Frame(track, edge, 11., 1.)));
+                    assert!(scene
+                        .paint
+                        .iter()
+                        .any(|p| matches!(p, Paint::Box(r, _, 9.) if *r == thumb)));
+                    if !on {
+                        assert!(scene.paint.contains(&Paint::Frame(thumb, edge, 9., 1.)));
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
 fn opens_at_current_and_duplicate_names_are_distinct_across_pages() {
     let cfg = cards(6, 6);
     let mut page = Accounts::new("claude");
@@ -35,7 +110,7 @@ fn opens_at_current_and_duplicate_names_are_distinct_across_pages() {
     assert!(scene
         .targets
         .iter()
-        .any(|t| t.action == Action::Edit("card-6".into()) && t.label.contains("2 · 团队")));
+        .any(|t| t.action == Action::Edit("card-6".into()) && t.label == "第 6 个账户，编辑"));
     inspect(&page, &cfg);
     click(&mut page, Action::Page(-1), &cfg);
     let scene = card_scene(&page, &cfg);
@@ -43,7 +118,7 @@ fn opens_at_current_and_duplicate_names_are_distinct_across_pages() {
     assert!(scene
         .targets
         .iter()
-        .any(|t| t.action == Action::Activate("card-2".into()) && t.label.contains("1 · 团队")));
+        .any(|t| t.action == Action::Activate("card-2".into()) && t.label == "第 2 个账户，切换"));
     click(&mut page, Action::Remove("card-2".into()), &cfg);
     assert!(rendered(&card_scene(&page, &cfg), "确认移除「1 · 团队」？"));
     inspect(&page, &cfg);
@@ -211,6 +286,8 @@ fn failed_verification_reports_only_local_causes_and_never_commits() {
     let cfg = old();
     for (error, cause) in [
         ("HTTP 401 fixture-private", "登录已失效"),
+        ("Go 额度访问受限 fixture-private", "Go 额度访问受限"),
+        ("Go 密钥无效 fixture-private", "Go 密钥无效"),
         ("请求过于频繁 fixture-private", "请求过于频繁"),
         (
             "无法连接服务，请检查网络或代理 fixture-private",

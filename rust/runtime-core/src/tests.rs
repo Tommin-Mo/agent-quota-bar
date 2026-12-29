@@ -116,6 +116,38 @@ fn account_changed_during_collection() {
     assert!(!home.path().join("last-snapshot.json").exists());
 }
 #[test]
+fn gui_reads_cached_data_while_a_preexisting_sampler_finishes_before_the_next_fetch() {
+    let (home, path, mut cfg) = isolated();
+    let sample = lock(&path, "usage.flock").unwrap();
+    let (start, started) = std::sync::mpsc::sync_channel(0);
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let p = path.as_path();
+        let dir = home.path();
+        scope.spawn(move || {
+            start.send(()).unwrap();
+            done.send(refresh_fast(dir, p, &Value::Null, &[])).unwrap();
+        });
+        started.recv().unwrap();
+        let early = result.recv_timeout(Duration::from_millis(150));
+        let preview = fast_startup(dir, p).unwrap();
+        assert_eq!(preview["config"], cfg);
+        // Save a change during the handoff. A deferred collection must use it.
+        cfg["refreshSeconds"] = json!(180);
+        store(p, &cfg);
+        drop(sample);
+        assert!(matches!(
+            early,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        let reply = result
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply["config"]["refreshSeconds"], 180);
+    });
+}
+#[test]
 fn full_batch_reads_hidden_feed_and_defers_only_visible_doubao() {
     let (home, path, mut cfg) = isolated();
     cfg["hiddenProviders"] = json!(["backup"]);
@@ -150,6 +182,31 @@ fn full_batch_reads_hidden_feed_and_defers_only_visible_doubao() {
     );
     assert!(rows(&result["warnings"]).is_empty());
 }
+#[test]
+fn toggling_visibility_only_cancels_client_reads_not_web_balances() {
+    let (home, _, mut cfg) = isolated();
+    cfg["providers"]["doubao"]["enabled"] = json!(true);
+    let mut hidden = cfg.clone();
+    hidden["hiddenProviders"] = json!(["doubao"]);
+    let ids = ["doubao".to_owned()];
+    let inactive = refresh::collect(home.path(), home.path(), &hidden, &ids, || {
+        panic!("hidden services must not read the screen")
+    })
+    .unwrap();
+    assert_eq!(inactive["providers"][0]["status"], "disabled");
+    let reading = snapshot("doubao", time(), 75);
+    for web in [false, true] {
+        if web {
+            cfg["providers"]["doubao"]["cookie"] = json!("fixture");
+            hidden["providers"]["doubao"]["cookie"] = json!("fixture");
+        }
+        for (from, to) in [(&cfg, &hidden), (&hidden, &cfg)] {
+            let fresh = refresh::fresh(from, to, &Value::Null, &reading, &ids);
+            assert_eq!(find(&fresh, "doubao").is_some(), web);
+        }
+    }
+}
+
 #[test]
 fn ocr_override_must_be_real_not_from_disk() {
     let (home, path, mut cfg) = isolated();
@@ -361,6 +418,13 @@ fn sampled_rows_limited_to_five_and_unchanged_account() {
     })
     .unwrap();
     assert_eq!(out["sampled"], 1);
+    let cache = home
+        .path()
+        .join("Library/Application Support/AgentQuotaBar/widget-values.json");
+    let widget: Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+    assert_eq!(rows(&widget["providers"]).len(), 1);
+    assert_eq!(widget["providers"][0]["id"], "codex");
+    assert_eq!(widget["providers"][0]["cached"], false);
     let history = aqb_data::load_history(home.path()).unwrap();
     assert_eq!(rows(&history["entries"]).len(), 1);
     assert_eq!(history["entries"][0]["provider"], "codex");

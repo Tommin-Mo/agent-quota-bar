@@ -145,32 +145,83 @@ fn existing(path: &Path, label: &str, desired: &Value) -> Result<Option<(Vec<u8>
     }
     Ok(Some((data, dict)))
 }
+#[derive(Clone, Copy)]
 enum Action<'a> {
-    Loaded,
+    Loaded(&'a Path, &'a Value),
     Unload,
     Load(&'a Path),
 }
 type Control<'a> = dyn FnMut(&str, Action<'_>) -> Result<bool, String> + 'a;
+// The label can refer to a different job from the plist on disk. Never
+// expose launchctl's report (it may include environment variables).
+fn registration(
+    output: &std::process::Output,
+    target: &str,
+    path: &Path,
+    args: &Value,
+) -> Result<bool, String> {
+    if !output.status.success() {
+        if output.status.code() == Some(113)
+            && [&output.stderr, &output.stdout]
+                .iter()
+                .any(|buf| String::from_utf8_lossy(buf).contains("Could not find service"))
+        {
+            return Ok(false);
+        }
+        return Err("无法核实已加载的启动任务".into());
+    }
+    let unknown = "已加载任务与本机配置不符，未修改";
+    let program = args[0].as_str().ok_or(unknown)?;
+    let arg = args[1].as_str().ok_or(unknown)?;
+    let report = String::from_utf8_lossy(&output.stdout);
+    let mut lines = report.lines().map(str::trim);
+    let field = |key: &str, value: &str| {
+        report
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(key))
+            .eq([value])
+    };
+    if lines.next().and_then(|line| line.strip_suffix(" = {")) != Some(target)
+        || !field("path = ", path.to_str().ok_or(unknown)?)
+        || !field("program = ", program)
+        || !field("arguments = ", "{")
+        || !lines.any(|line| line == "arguments = {")
+        || !lines.take(3).eq([program, arg, "}"])
+    {
+        return Err(unknown.into());
+    }
+    Ok(true)
+}
 fn launchctl(label: &str, action: Action<'_>) -> Result<bool, String> {
     // SAFETY: getuid() has no preconditions. Domain is always the current user.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let target = format!("{domain}/{label}");
     let mut cmd = Command::new("/bin/launchctl");
+    cmd.env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     match action {
-        Action::Loaded => cmd.args(["print", &target]),
+        Action::Loaded(..) => cmd
+            .args(["print", &target])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
         Action::Unload => cmd.args(["bootout", &target]),
         Action::Load(path) => cmd.args(["bootstrap", &domain]).arg(path),
     };
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "启动任务管理器不可用")?;
+    let mut child = cmd.spawn().map_err(|_| "启动任务管理器不可用")?;
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status.success()),
+            Ok(Some(status)) => {
+                if let Action::Loaded(path, args) = action {
+                    let output = child
+                        .wait_with_output()
+                        .map_err(|_| "无法读取已加载的启动任务")?;
+                    return registration(&output, &target, path, args);
+                }
+                return Ok(status.success());
+            }
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
             _ => {
                 let _ = child.kill();
@@ -265,7 +316,9 @@ fn reconcile(
     let label = desired["Label"].as_str().ok_or("缺少任务名称")?;
     let path = dir.join(format!("{label}.plist"));
     let old = existing(&path, label, &desired)?;
-    let loaded = ctl(label, Action::Loaded)?;
+    let expected = old.as_ref().map_or(&desired, |(_, dict)| dict);
+    let check = Action::Loaded(&path, &expected["ProgramArguments"]);
+    let loaded = ctl(label, check)?;
     if loaded && old.is_none() {
         return Err("同名任务来源不明，未修改".into());
     }
@@ -285,20 +338,18 @@ fn reconcile(
     } else {
         None
     };
-    if !install {
+    let data = install.then(|| encode(&desired)).transpose()?;
+    // Re-check under the worker lock immediately before bootout.
+    if loaded && (!ctl(label, check)? || !ctl(label, Action::Unload)?) {
+        return Err("无法安全卸载原启动任务".into());
+    }
+    let Some(data) = data else {
         if old.is_none() {
             return Ok("absent");
         }
-        if loaded && !ctl(label, Action::Unload)? {
-            return Err("卸载启动任务失败".into());
-        }
         fs::remove_file(&path).map_err(|_| "无法移除已有启动任务")?;
         return Ok("removed");
-    }
-    let data = encode(&desired)?;
-    if loaded && !ctl(label, Action::Unload)? {
-        return Err("原任务仍在运行，未注册新任务".into());
-    }
+    };
     drop(pending);
     let mut apply = || -> Result<(), String> {
         if changed {
@@ -422,6 +473,75 @@ mod tests {
     }
 
     #[test]
+    fn registration_matches_the_plist_program_and_exact_arguments_or_fails_closed() {
+        use std::os::unix::process::ExitStatusExt;
+        let file = Path::new("/fixture/Library/LaunchAgents/job.plist");
+        let target = "gui/501/com.agentquota.checkin";
+        let probe = |report: &str, code: i32, error: &str, args: &Value| {
+            let output = std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: report.as_bytes().to_vec(),
+                stderr: error.as_bytes().to_vec(),
+            };
+            registration(&output, target, file, args)
+        };
+        for (program, argument) in [
+            (EXE, "--checkin-background"),
+            (EXE, "--usage-sample"),
+            ("/bin/zsh", OLD_SCRIPT),
+        ] {
+            let args = json!([program, argument]);
+            let report = format!(
+                "{target} = {{\n\tpath = {}\n\tprogram = {program}\n\targuments = {{\n\t\t{program}\n\t\t{argument}\n\t}}\n}}",
+                file.display()
+            );
+            assert!(probe(&report, 0, "", &args).unwrap());
+            for other in [
+                report.replace(target, "gui/501/other"),
+                report.replace("/fixture/", "/other/"),
+                report.replace("program = ", "program = /other"),
+                report.replace("arguments = {", "arguments = {\n\t\t--extra"),
+                report.replace(argument, "--other"),
+                format!("{report}\n\tprogram = {program}"),
+                String::new(),
+            ] {
+                assert!(probe(&other, 0, "", &args).is_err());
+            }
+            assert!(!probe("", 113, "Could not find service", &args).unwrap());
+            assert!(probe("", 113, "Unknown domain", &args).is_err());
+            assert!(probe("", 1, "Could not find service", &args).is_err());
+        }
+    }
+
+    #[test]
+    fn a_changed_registration_cannot_be_booted_out_or_replaced() {
+        autoreleasepool(|_| {
+            let temp = tempfile::tempdir().unwrap();
+            let d = temp.path();
+            let file = d.join(format!("{USAGE}.plist"));
+            let stored = encode(&payload(USAGE, d, "old")).unwrap();
+            fs::write(&file, &stored).unwrap();
+            for install in [true, false] {
+                let mut checked = false;
+                let result =
+                    reconcile(d, d, payload(USAGE, d, "new"), install, &mut |_, action| {
+                        assert!(
+                            matches!(action, Action::Loaded(..)),
+                            "unexpected bootout or bootstrap"
+                        );
+                        if checked {
+                            return Err("registration no longer belongs to us".into());
+                        }
+                        checked = true;
+                        Ok(true)
+                    });
+                assert!(result.is_err());
+                assert_eq!(fs::read(&file).unwrap(), stored);
+            }
+        });
+    }
+
+    #[test]
     fn live_sample_must_finish_before_bootout() {
         autoreleasepool(|_| {
             let temp = tempfile::tempdir().unwrap();
@@ -432,7 +552,7 @@ mod tests {
             for install in [true, false] {
                 assert!(
                     reconcile(d, d, payload(USAGE, d, "new"), install, &mut |_, action| {
-                        assert!(matches!(action, Action::Loaded));
+                        assert!(matches!(action, Action::Loaded(..)));
                         Ok(true)
                     })
                     .is_err()
@@ -452,7 +572,7 @@ mod tests {
                 let mut changes = Vec::new();
                 let mut ctl = |_: &str, a: Action<'_>| {
                     match a {
-                        Action::Loaded => return Ok(running),
+                        Action::Loaded(..) => return Ok(running),
                         Action::Load(path) => {
                             assert!(path.exists());
                             running = true;
@@ -556,7 +676,7 @@ mod tests {
             fs::write(d.join(format!("{CHECKIN}.plist")), encode(&old).unwrap()).unwrap();
             let _held = task_lock(&d.join("config.json.checkin.flock")).unwrap();
             let mut ctl = |_: &str, a: Action<'_>| {
-                assert!(matches!(a, Action::Loaded));
+                assert!(matches!(a, Action::Loaded(..)));
                 Ok(true)
             };
             assert_eq!(reconcile(d, d, old, true, &mut ctl).unwrap(), "unchanged");

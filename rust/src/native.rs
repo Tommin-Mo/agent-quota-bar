@@ -17,6 +17,21 @@ use std::{
     path::Path,
 };
 
+pub(crate) enum Focus {
+    Button(Action),
+    Slider(String),
+}
+
+// Slider actions all use Action::None. Keep the setting identity across
+// rebuilds even when the target index and the threshold bounds change.
+fn slider_key(scene: &Scene, tag: isize) -> Option<&str> {
+    let target = scene.targets.get(tag as usize)?;
+    match &target.kind {
+        Native::Slider { key, min, max, .. } if target.enabled && max > min => Some(key),
+        _ => None,
+    }
+}
+
 /// Finish the shared text editor while its field still has its delegate.
 /// This enqueues the numeric change before a tab switch or window close.
 pub fn finish_number_edit(window: &NSWindow) -> bool {
@@ -689,13 +704,8 @@ impl Canvas {
             self.addSubview(&label);
         }
     }
-    pub fn can_page_next(&self) -> bool {
-        self.ivars()
-            .scene
-            .borrow()
-            .targets
-            .iter()
-            .any(|t| t.enabled && t.action == Action::Page(1))
+    pub fn page_after(&self, delta: i32) -> Option<usize> {
+        self.ivars().scene.borrow().page_after(delta)
     }
     pub fn theme(&self) -> Theme {
         self.ivars().scene.borrow().theme
@@ -790,20 +800,27 @@ impl Canvas {
         self.build(skip);
         self.setNeedsDisplay(true);
     }
-    pub fn focus_target(&self) -> Option<Action> {
+    pub fn focus_target(&self) -> Option<Focus> {
         let responder = self.window()?.firstResponder()?;
-        let hit = responder.downcast::<Hit>().ok()?;
-        Some(hit.ivars().action.clone())
+        if let Some(hit) = responder.downcast_ref::<Hit>() {
+            return Some(Focus::Button(hit.ivars().action.clone()));
+        }
+        let slider = responder.downcast_ref::<NSSlider>()?;
+        slider_key(&self.ivars().scene.borrow(), slider.tag())
+            .map(|key| Focus::Slider(key.to_owned()))
     }
-    pub fn restore_focus(&self, action: Action) {
+    pub fn restore_focus(&self, focus: Focus) {
         let Some(window) = self.window() else { return };
-        let candidate = self
-            .subviews()
-            .iter()
-            .filter_map(|v| v.downcast::<Hit>().ok())
-            .find(|v| v.ivars().action == action);
-        if let Some(button) = candidate {
-            window.makeFirstResponder(Some(&button));
+        let candidate = self.subviews().iter().find(|view| match &focus {
+            Focus::Button(action) => view
+                .downcast_ref::<Hit>()
+                .is_some_and(|hit| hit.ivars().action == *action),
+            Focus::Slider(key) => view.downcast_ref::<NSSlider>().is_some_and(|slider| {
+                slider_key(&self.ivars().scene.borrow(), slider.tag()) == Some(key.as_str())
+            }),
+        });
+        if let Some(control) = candidate {
+            window.makeFirstResponder(Some(&control));
         }
     }
     pub fn inputs(&self) -> serde_json::Value {
@@ -850,6 +867,38 @@ impl Canvas {
 #[cfg(test)]
 mod input_tests {
     use super::*;
+    #[test]
+    fn slider_focus_follows_the_setting_across_rebuilds() {
+        let settings = crate::settings::Settings {
+            tab: 1,
+            isolated: true,
+            ..Default::default()
+        };
+        let scene = |warning| {
+            let cfg = serde_json::json!({"style":{"warningPercent":warning}});
+            settings.scene(
+                Theme::from_config(&cfg, false),
+                &cfg,
+                &serde_json::Value::Null,
+                0,
+            )
+        };
+        let old = scene(45.);
+        let key = "style.dangerPercent";
+        let index = (0..old.targets.len() as isize)
+            .find(|&i| slider_key(&old, i) == Some(key))
+            .unwrap();
+        let mut next = scene(46.);
+        next.targets.rotate_left(1);
+        let matching = (0..next.targets.len() as isize)
+            .filter(|&i| slider_key(&next, i) == Some(key))
+            .collect::<Vec<_>>();
+        assert_eq!(matching, [index - 1]); // Ignore the numeric field with the same key.
+        next.targets[matching[0] as usize].enabled = false;
+        assert_eq!(slider_key(&next, matching[0]), None);
+        assert_eq!(slider_key(&scene(2.), index), None); // No adjustable range.
+        assert_eq!(slider_key(&old, -1), None);
+    }
     #[test]
     fn service_drag_can_cross_only_a_real_page_boundary() {
         let mut scene = Scene::new(792., 600., Theme::new(Style::Clay, false));

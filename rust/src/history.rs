@@ -30,6 +30,38 @@ fn range() -> (NaiveDate, NaiveDate) {
     let today = Local::now().date_naive();
     (today - Duration::days(RETENTION_DAYS as i64 - 1), today)
 }
+// Keep quota intensity and local usage independent. A Token marker can
+// accompany any quota level, including a confirmed zero or a missing sample.
+enum DayMark {
+    Remaining,
+    Quota(usize),
+    Tokens,
+}
+impl DayMark {
+    fn draw(self, c: &mut Scene, b: Rect, ink: Color) {
+        let t = c.theme;
+        let radius = if b.w < 20. { 2. } else { 6. };
+        match self {
+            Self::Remaining => c.outline(b, t.muted.mix(t.surface, 0.38), radius, 1.),
+            Self::Quota(level) => {
+                // Idle needs to remain visible against the dark card too.
+                let bg = match level {
+                    1 if t.dark => t.heat[1].mix(t.muted, 0.16),
+                    _ => t.heat.get(level).copied().unwrap_or(t.wash),
+                };
+                c.fill(b, bg, radius);
+                if level == 5 {
+                    c.paint.push(Paint::Hatch(b, t.accent.mix(bg, 0.62)))
+                }
+            }
+            Self::Tokens => {
+                let h = b.h.min(12.);
+                c.fill(rect(b.x + 4., b.mid_y() - h / 2., 2.5, h), ink, 1.);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Ledger {
     pub history: Value,
@@ -195,7 +227,8 @@ impl Ledger {
                 sy - 5.,
             );
             let available = (lo..=today).contains(&day);
-            let level = self.at(day)["level"].as_u64().unwrap_or(0) as usize;
+            let item = self.at(day);
+            let level = item["level"].as_u64().unwrap_or(0) as usize;
             let bg = t.heat.get(level).copied().unwrap_or(t.wash);
             let fg = if !available {
                 t.muted.mix(t.surface, 0.55)
@@ -204,11 +237,22 @@ impl Ledger {
             } else {
                 t.ink
             };
-            if available && level > 0 {
-                c.fill(b, bg, 6.);
-            }
-            if level == 5 {
-                c.paint.push(Paint::Hatch(b, t.accent.mix(bg, 0.62)))
+            if available {
+                if level > 0 {
+                    DayMark::Quota(level).draw(c, b, fg);
+                } else if item["remainingOnly"] == true {
+                    // The selection outline remains separate from the balance indicator.
+                    let r = if day == selected {
+                        b.inset(2.5, 2.5)
+                    } else {
+                        b
+                    };
+                    DayMark::Remaining.draw(c, r, fg);
+                }
+                if item["local"]["tokens"].as_i64().is_some_and(|v| v > 0) {
+                    let ink = if level >= 3 { fg } else { t.accent };
+                    DayMark::Tokens.draw(c, b, ink);
+                }
             }
             if self.distinguish && level > 1 && level < 5 {
                 c.fill(
@@ -257,28 +301,44 @@ impl Ledger {
             button.hint = tip;
         }
         let y = r.max_y() - 23.;
-        let mut mark_x = x;
-        let unit = (w - 98.) / 4.;
-        for (i, label) in ["零消耗", "<10%", "10–<30%", "≥30%", "仅用量"]
-            .iter()
-            .enumerate()
-        {
-            let x = mark_x;
-            let unit = if i == 2 { 78. } else { unit };
-            mark_x += unit;
-            let mark = rect(x, y - 5., 10., 10.);
-            c.fill(mark, t.heat.get(i + 1).copied().unwrap_or(t.wash), 2.);
-            if i == 4 {
-                c.paint.push(Paint::Hatch(mark, t.muted));
+        // One compact row even in a six-week month at the minimum width.
+        // Exact thresholds remain in the info panel.
+        let items = [
+            (DayMark::Remaining, "仅余额", 50.),
+            (DayMark::Quota(1), "0%", 34.),
+            (DayMark::Quota(2), "少", 60.),
+            (DayMark::Quota(5), "无比例", 50.),
+            (DayMark::Tokens, "本机 Token", 71.),
+        ];
+        let gap = (w - 26. - items.iter().map(|v| v.2).sum::<f64>()) / 4.;
+        let mut dx = x;
+        for (mark, label, width) in items {
+            if matches!(mark, DayMark::Quota(2)) {
+                c.text(rect(dx, y - 9., 12., 18.), label, Body, 11., t.muted, Left);
+                for i in 0..3 {
+                    let b = rect(dx + 14. + 11. * i as f64, y - 5., 10., 10.);
+                    DayMark::Quota(i + 2).draw(c, b, t.accent);
+                }
+                c.text(
+                    rect(dx + 48., y - 9., 12., 18.),
+                    "多",
+                    Body,
+                    11.,
+                    t.muted,
+                    Left,
+                );
+            } else {
+                mark.draw(c, rect(dx, y - 5., 10., 10.), t.accent);
+                c.text(
+                    rect(dx + 14., y - 9., width - 14., 18.),
+                    label,
+                    Body,
+                    11.,
+                    t.muted,
+                    Left,
+                );
             }
-            c.text(
-                rect(x + 14., y - 9., unit - 15., 18.),
-                *label,
-                Body,
-                11.,
-                t.muted,
-                Left,
-            );
+            dx += width + gap;
         }
         c.tool(
             rect(end - 22., y - 12., 24., 24.),
@@ -332,6 +392,7 @@ impl Ledger {
         let paged = cap < entries.len();
         let count = if paged { (cap - 1).max(4) } else { cap };
         let page = self.page.min(entries.len().saturating_sub(1) / count);
+        c.page = page;
         let height = ((available - if paged { 26. } else { 0. })
             / (count.min(entries.len()).max(4) as f64))
             .clamp(32., 57.);
@@ -339,7 +400,7 @@ impl Ledger {
         let a = (x + (end - x) * 0.39).floor();
         let b = a + spacing;
         let title = r.y + 52.;
-        for (x, s) in [(x, "服务"), (a, "当日消耗"), (b, "剩余额度")] {
+        for (x, s) in [(x, "服务"), (a, "当日消耗"), (b, "末次剩余")] {
             c.text(rect(x, title, 94., 18.), s, Medium, 12., t.muted, Left)
         }
         c.line(x, title + 23., end - x);
@@ -370,8 +431,24 @@ impl Ledger {
                 c.line(x + 28., y, end - x - 28.);
             }
             c.mark(rect(x, center - 12., 24., 24.), id, t.accent);
+            let scope = text(&row["accountScope"]);
+            let title_y = if scope.is_empty() {
+                center
+            } else {
+                center - 7.
+            };
+            if !scope.is_empty() {
+                c.text(
+                    rect(x + 31., center + 1., a - x - 34., 15.),
+                    scope,
+                    Body,
+                    11.,
+                    t.muted,
+                    Left,
+                );
+            }
             c.text(
-                rect(x + 31., y, a - x - 39., height),
+                rect(x + 31., title_y - 9., a - x - 39., 18.),
                 caption_name(id),
                 Name,
                 14.,
@@ -396,6 +473,9 @@ impl Ledger {
                 text(&row["displayConsumed"]),
                 text(&row["displayRemaining"])
             );
+            if !scope.is_empty() {
+                tip.push_str(&format!("\n{scope}，合计消耗，剩余只看最后一次采样"));
+            }
             if !text(&comp["caption"]).is_empty() {
                 tip.push('\n');
                 tip.push_str(text(&comp["caption"]));
@@ -821,28 +901,33 @@ impl Ledger {
                 t.ink,
                 Left,
             );
-            for (i, (level, range)) in [
-                ("没有快照", "缺少可用记录"),
-                ("未见消耗", "0%"),
-                ("较少", "大于 0%，不足 10%"),
-                ("中等", "10% 至不足 30%"),
-                ("较多", "30% 及以上"),
-                ("仅有用量", "没有可靠分母"),
+            for (i, (mark, name, description)) in [
+                (None, "空白", "无额度快照和本机用量"),
+                (
+                    Some(DayMark::Remaining),
+                    "仅余额",
+                    "有余额或剩余比例，消耗未知",
+                ),
+                (Some(DayMark::Quota(1)), "未见消耗", "0%"),
+                (Some(DayMark::Quota(2)), "较少", "大于 0%，不足 10%"),
+                (Some(DayMark::Quota(3)), "中等", "10% 至不足 30%"),
+                (Some(DayMark::Quota(4)), "较多", "30% 及以上"),
+                (Some(DayMark::Quota(5)), "无比例", "有消耗，缺少可靠分母"),
+                (
+                    Some(DayMark::Tokens),
+                    "本机 Token",
+                    "本机有用量记录，不折算额度",
+                ),
             ]
-            .iter()
+            .into_iter()
             .enumerate()
             {
-                let y = 78. + 34. * i as f64;
-                let b = rect(36., y + 6., 17., 17.);
-                c.fill(b, t.heat.get(i).copied().unwrap_or(t.wash), 4.);
-                if i == 0 {
-                    c.outline(b, t.line, 4., 1.);
+                let y = 75. + 26. * i as f64;
+                if let Some(mark) = mark {
+                    mark.draw(&mut c, rect(36., y + 5., 16., 16.), t.accent);
                 }
-                if i == 5 {
-                    c.paint.push(Paint::Hatch(b, t.muted))
-                }
-                c.label(rect(66., y, 142., 29.), *level);
-                c.label_right(rect(190., y, 241., 29.), *range);
+                c.label(rect(65., y, 115., 26.), name);
+                c.label_right(rect(186., y, 245., 26.), description);
             }
             c.line(36., 289., 397.);
             for (i, s) in [
@@ -870,6 +955,7 @@ impl Ledger {
                 c.caption(rect([36., 137., 284.][i], 77., 149., 23.), *title);
             }
             c.line(36., 105., 395.);
+            let mut combined = false;
             for i in 0..7 {
                 let day = d - Duration::days(i);
                 let y = 111. + i as f64 * 32.;
@@ -885,6 +971,18 @@ impl Ledger {
                     Left,
                 );
                 if let Some(e) = row {
+                    let scope = text(&e["accountScope"]);
+                    if !scope.is_empty() {
+                        combined = true;
+                        c.text(
+                            rect(84., y, 50., 27.),
+                            scope.split(' ').next().unwrap_or_default(),
+                            Body,
+                            11.,
+                            t.muted,
+                            Left,
+                        );
+                    }
                     reading(&mut c, rect(137., y, 141., 27.), e, false);
                     reading(&mut c, rect(284., y, 145., 27.), e, true);
                     let hint = rows(&e["consumptionLines"])
@@ -916,7 +1014,12 @@ impl Ledger {
                 .find(|e| e["provider"] == id.as_str())
                 .map(|e| text(&e["comparison"]["caption"]))
                 .unwrap_or_default();
-            if !comparison.is_empty() {
+            if combined {
+                c.caption(
+                    rect(36., 338., 395., 22.),
+                    "多账户或多钱包按日合计消耗，剩余只看最后一次采样。",
+                );
+            } else if !comparison.is_empty() {
                 c.text(
                     rect(36., 338., 395., 22.),
                     format!("{}　{}", date_label(self.day()), comparison),
@@ -938,6 +1041,39 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multiple_accounts_show_both_scopes_in_place_and_in_daily_details() {
+        let mut book = Ledger {
+            detail: "codex".into(),
+            ..Default::default()
+        };
+        let d = book.day().to_string();
+        book.days[&d] = serde_json::json!({"entries":[{"provider":"codex","accountScope":"多账户 · 本周",
+          "consumedNumber":"70","consumedUnit":"个百分点","displayConsumed":"70 个百分点",
+          "remainingNumber":"75%","displayRemaining":"75%"}]});
+        for style in Style::ALL {
+            for (w, h) in [MIN, SIZE] {
+                let t = Theme::new(style, false);
+                let s = book.scene(t, w, h);
+                assert!(s
+                    .paint
+                    .iter()
+                    .any(|p| matches!(p,Paint::Text(_,s,..) if s=="多账户 · 本周")));
+                assert!(s
+                    .paint
+                    .iter()
+                    .any(|p| matches!(p,Paint::Text(_,s,..) if s=="末次剩余")));
+                assert!(s
+                    .targets
+                    .iter()
+                    .any(|p| p.hint.contains("多账户") && p.hint.contains("最后")));
+                let det = book.details(t);
+                assert!(det.paint.iter().any(
+                    |p| matches!(p,Paint::Text(_,s,..) if s.contains("合计") && s.contains("最后"))
+                ));
+            }
+        }
+    }
     #[test]
     fn opencode_cache_is_not_a_subset_of_input() {
         let mut book = Ledger::default();
@@ -975,6 +1111,76 @@ mod tests {
             .iter()
             .any(|p| matches!(p,Paint::Text(_,s,..) if s=="未分类"||s=="-5")));
     }
+    #[test]
+    fn calendar_separates_tokens_balance_and_zero_at_both_sizes() {
+        let mut book = Ledger {
+            distinguish: true,
+            ..Default::default()
+        };
+        let d = book.day().to_string();
+        for (w, h) in [MIN, SIZE] {
+            for style in Style::ALL {
+                for dark in [false, true] {
+                    let t = Theme::new(style, dark);
+                    for (level, balance) in [
+                        (0, false),
+                        (0, true),
+                        (1, false),
+                        (3, false),
+                        (4, false),
+                        (5, false),
+                    ] {
+                        for n in [-1, 0, 1] {
+                            book.days[&d] = serde_json::json!({"level":level,"remainingOnly":balance,"local":{"tokens":n}});
+                            let s = book.scene(t, w, h);
+                            let cell = s
+                                .targets
+                                .iter()
+                                .find(|b| b.action == Action::ShowDay(d.clone()))
+                                .unwrap()
+                                .rect;
+                            let amount = s
+                                .paint
+                                .iter()
+                                .any(|p| matches!(p, Paint::Box(r,_,_) if *r==cell));
+                            let outline = s.paint.iter().any(|p| matches!(p, Paint::Frame(r,_,_,sw) if *sw<2. && cell.encloses(*r)));
+                            let local = s.paint.iter().any(|p| matches!(p, Paint::Box(r,_,_) if cell.encloses(*r) && r.h > r.w));
+                            assert_eq!(amount, level > 0);
+                            assert_eq!(outline, balance);
+                            assert_eq!(local, n > 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resizing_a_three_page_day_goes_back_from_the_visible_page() {
+        let mut book = Ledger {
+            page: 2,
+            ..Default::default()
+        };
+        let day = book.day().to_string();
+        book.days[&day]["entries"] = serde_json::json!((0..9)
+            .map(|i| serde_json::json!({"provider":format!("sample-{i}")}))
+            .collect::<Vec<_>>());
+        let t = Theme::new(Style::Forest, false);
+        let small = book.scene(t, MIN.0, MIN.1);
+        assert_eq!(small.page_after(-1), Some(1));
+        let large = book.scene(t, SIZE.0, SIZE.1);
+        assert!(large
+            .paint
+            .iter()
+            .any(|p| matches!(p,Paint::Text(_,n,..) if n=="2 / 2")));
+        assert_eq!(large.page_after(1), None);
+        assert_eq!(large.page_after(-1), Some(0));
+        book.page = large.page_after(-1).unwrap();
+        let first = book.scene(t, SIZE.0, SIZE.1);
+        assert_eq!(first.page_after(-1), None);
+        assert_eq!(first.page_after(1), Some(1));
+    }
+
     #[test]
     fn navigation_uses_calendar_days() {
         let mut l = Ledger::default();

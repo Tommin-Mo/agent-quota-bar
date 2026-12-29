@@ -47,6 +47,8 @@ struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     event_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    usage_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     resume_line: Option<[usize; 2]>,
     #[serde(skip)]
     models: BTreeSet<String>,
@@ -324,6 +326,7 @@ fn read_rollout(file: &File, m: &Metadata, prior: &ByFile) -> io::Result<ByFile>
                     && r.file_bytes == first.file_bytes
                     && r.file_version == first.file_version
                     && r.event_digest == first.event_digest
+                    && r.usage_fingerprint == first.usage_fingerprint
                     && r.resume_line == first.resume_line
             })
     });
@@ -352,9 +355,21 @@ fn read_rollout(file: &File, m: &Metadata, prior: &ByFile) -> io::Result<ByFile>
             hash = Context::new(&SHA256);
         }
     }
+    totals.usage_fingerprint = if from == 0 {
+        // Scope the proof to this physical file as well as the rollout ID.
+        // No path, content or raw filesystem identifiers are persisted.
+        let source = format!("{}:{}", m.dev(), m.ino());
+        digest(&SHA256, source.as_bytes()).as_ref().try_into().ok()
+    } else {
+        // Older checkpoints remain usable; never rescan just for a proof.
+        cache
+            .and_then(|c| c.usage_fingerprint.as_ref())
+            .and_then(|s| STANDARD.decode(s).ok()?.try_into().ok())
+    };
     if from < size {
         scanner::scan(file, from, size, Some(&mut totals), &mut hash)?;
     }
+    let fingerprint = totals.usage_fingerprint.map(|v| STANDARD.encode(v));
     let mut last = [0; 1];
     if size > 0 {
         file.read_exact_at(&mut last, (size - 1) as u64)?;
@@ -391,6 +406,7 @@ fn read_rollout(file: &File, m: &Metadata, prior: &ByFile) -> io::Result<ByFile>
             file_version: Some(version.clone()),
             file_bytes: Some(size),
             event_digest: proof.clone(),
+            usage_fingerprint: fingerprint.clone(),
             resume_line: resume,
             ..Row::default()
         };
@@ -523,6 +539,55 @@ fn open_row(d: &Value) -> Option<Row> {
 }
 
 static READER: Mutex<EmptyFiles> = Mutex::new(EmptyFiles::new());
+
+// Treat a missing day as a correction only when the same complete stream
+// has moved within the retained date range. A truncated/replaced source, a
+// partial line or an older checkpoint without proof cannot erase history.
+fn reconcile_dates(saved: &mut Rollouts, seen: &Rollouts) -> bool {
+    let mut moved = Vec::new();
+    for (day, files) in saved.iter() {
+        for (id, old) in files {
+            if old.usage_fingerprint.is_none()
+                || old.event_digest.is_none()
+                || seen
+                    .get(day)
+                    .and_then(|m| m.get(id))
+                    .is_some_and(|r| !r.empty())
+            {
+                continue;
+            }
+            let same_stream = |r: &Row| {
+                r.valid()
+                    && !r.empty()
+                    && r.file_bytes == old.file_bytes
+                    && r.usage_fingerprint == old.usage_fingerprint
+                    && r.event_digest.is_some()
+            };
+            let total = |map: &Rollouts, changed: bool| {
+                map.values()
+                    .filter_map(|m| m.get(id))
+                    .filter(|r| same_stream(r) && (r.event_digest != old.event_digest) == changed)
+                    .map(|r| r.tokens as i128)
+                    .sum::<i128>()
+            };
+            let new = total(seen, true);
+            if new > 0 && new == total(saved, false) {
+                moved.push((day.clone(), id.clone()));
+            }
+        }
+    }
+    if moved.is_empty() {
+        return false;
+    }
+    for (day, id) in moved {
+        if let Some(files) = saved.get_mut(&day) {
+            files.remove(&id);
+        }
+    }
+    saved.retain(|_, files| !files.is_empty());
+    true
+}
+
 /// Synchronous background operation. A scan uses the fixed initial file length.
 /// The interprocess lock is held only while merging numeric results.
 pub fn refresh_local(dir: &Path, home: &Path, config: &Value) -> io::Result<Value> {
@@ -599,6 +664,9 @@ pub fn refresh_local_keyed(
     saved.codex.retain(|k, _| days.binary_search(k).is_ok());
     saved.opencode.retain(|k, _| days.binary_search(k).is_ok());
     changed |= count != saved.codex.len() + saved.opencode.len();
+    if prior.is_none() {
+        changed |= reconcile_dates(&mut saved.codex, &seen);
+    }
     for (day, files) in &mut seen {
         files.retain(|id, row| {
             let existing = saved.codex.get(day).and_then(|m| m.get(id));

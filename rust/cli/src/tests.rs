@@ -165,6 +165,126 @@ fn record_is_atomic_private_and_separate_from_app_history() {
     );
 }
 #[test]
+fn recording_stale_usage_keeps_each_day_separate_and_never_replaces_an_archive() {
+    let e = Env::new(json!({}));
+    let today = aqb_data::today();
+    e.write("last-snapshot.json",json!({"schema":1,"updatedAt":now(),"providers":[
+        {"id":"trae","name":"Trae","status":"ok","consumed":888,"metrics":[]},
+        {"id":"opencode","name":"OpenCode","status":"ok","metrics":[],"cost":{"today":3,"last7Days":9}}
+    ]}));
+    let current = e.json("history --record --only=opencode");
+    let path = Path::new(string(&current["recorded"]));
+    let before = fs::read(path).unwrap();
+    e.write("usage.json", json!({"day":"2000-01-01","trae":{"spent":2}}));
+    let result = e.json("history --record --allow-stale");
+    let previous = e.root().join("history/2000-01-01.json");
+    assert_eq!(result["recorded"], json!(previous));
+    assert_eq!(fs::read(path).unwrap(), before);
+    let record = &result["record"];
+    assert_eq!(record["day"], "2000-01-01");
+    assert_eq!(record["stale"], true);
+    assert!(list(&record["providers"])
+        .iter()
+        .all(|p| p["id"] != "opencode"));
+    let trae = list(&record["providers"])
+        .iter()
+        .find(|p| p["id"] == "trae")
+        .unwrap();
+    assert_eq!(trae["todaySpent"], 2.);
+    assert!(trae["consumed"].is_null());
+    let archive = fs::read(&previous).unwrap();
+    e.write("usage.json", json!({"day":"2000-01-01","trae":{"spent":1}}));
+    assert_eq!(
+        e.command("history --record --allow-stale --only=trae")
+            .unwrap_err()
+            .code,
+        "stale_usage"
+    );
+    assert_eq!(fs::read(previous).unwrap(), archive);
+    assert_eq!(e.json("history --limit=1")["cli"]["days"][0]["day"], today);
+}
+
+#[test]
+fn recording_rejects_invalid_future_and_conflicting_dates() {
+    let e = Env::new(json!({}));
+    for date in [
+        "../outside",
+        "2026-02-29",
+        "2026-1-01",
+        "2026/01/01",
+        "9999-12-31",
+    ] {
+        e.write("usage.json", json!({"day":date,"trae":{"spent":7}}));
+        assert!(
+            e.command("history --record --allow-stale --only=trae")
+                .is_err(),
+            "{date}"
+        );
+    }
+    e.write(
+        "usage.json",
+        json!({"day":aqb_data::today(),"trae":{"spent":9,"updatedAt":"2000-01-01T12:00:00Z"}}),
+    );
+    assert!(e
+        .command("history --record --allow-stale --only=trae")
+        .is_err());
+    assert!(!e.root().join("history").exists());
+}
+
+#[test]
+fn recording_rejects_a_same_day_rollback_but_permits_an_update() {
+    let e = Env::new(json!({}));
+    let start = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_local_timezone(chrono::Local)
+        .earliest()
+        .unwrap();
+    let write = |spent: i64, seconds: i64| {
+        let at = (start + chrono::Duration::seconds(seconds)).to_rfc3339();
+        e.write(
+            "usage.json",
+            json!({"day":aqb_data::today(),"trae":{"spent":spent,"updatedAt":at}}),
+        );
+    };
+    write(1, 1);
+    let first = e.json("history --record --only=trae");
+    let path = Path::new(string(&first["recorded"]));
+    write(2, 2);
+    let updated = e.json("history --record --only=trae");
+    assert_eq!(updated["record"]["providers"][0]["todaySpent"], 2.);
+    let bytes = fs::read(path).unwrap();
+    write(1, 1);
+    assert_eq!(
+        e.command("history --record --allow-stale --only=trae")
+            .unwrap_err()
+            .code,
+        "stale_usage"
+    );
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn recording_never_bypasses_an_active_writer_or_an_unreadable_record() {
+    let e = Env::new(json!({}));
+    let today = aqb_data::today();
+    e.write("usage.json", json!({"day":today,"trae":{"spent":4}}));
+    let dir = e.root().join("history");
+    fs::create_dir(&dir).unwrap();
+    let other = fs::File::open(&dir).unwrap();
+    other.try_lock().unwrap();
+    let command = "history --record --only=trae";
+    assert_eq!(e.command(command).unwrap_err().code, "history_write_failed");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    drop(other);
+    let path = dir.join(format!("{today}.json"));
+    fs::write(&path, b"invalid history").unwrap();
+    assert_eq!(e.command(command).unwrap_err().code, "history_write_failed");
+    assert_eq!(fs::read(path).unwrap(), b"invalid history");
+}
+
+#[test]
 fn never_redirect_history_write_through_symlink() {
     let e = Env::new(json!({}));
     let dest = tempdir().unwrap();
@@ -214,8 +334,9 @@ fn extension_projection_hides_accounts_disabled_and_unselected_rows() {
 fn swiftbar_untrusted_labels_cannot_add_menu_attributes() {
     let r = json!({"name":"---evil | bash=untrusted\n--menu","presentation":{"tier":1,"score":0.2,"risk":"test\r\n|test","primary":"50% |bash=bad"}});
     let s = swiftbar::render(Some(json!({"providers":[r]})));
-    assert_eq!(s.matches('|').count(), 2);
-    assert_eq!(s.lines().count(), 6);
+    assert_eq!(s.matches('|').count(), 1);
+    assert_eq!(s.lines().count(), 5);
+    assert!(!s.contains("| bash="));
     assert!(!s.starts_with("---"));
     let tied = swiftbar::render(Some(json!({"providers":[r,r]})));
     assert!(tied.starts_with("2 家并列紧张"));
@@ -374,4 +495,79 @@ fn hidden_only_live_snapshot_cannot_trigger_the_wildcard_collector() {
     // Direct local snapshot still supports an explicit request for a hidden feed.
     let v = e.json("snapshot --only=custom");
     assert_eq!(v["providers"][0]["presentation"]["visible"], false);
+}
+
+#[test]
+fn audit_estimated_cost_fields_are_public_without_wallet_keys() {
+    let e = Env::new(json!({}));
+    e.write("last-snapshot.json",json!({"schema":1,"updatedAt":now(),"providers":[
+        {"id":"deepseek","name":"DeepSeek","status":"ok","account":"fixture-private-row","balance":75.,"metrics":[{"kind":"credit","label":"余额","currency":"CNY"}]}]}));
+    e.write("usage.json",json!({"day":aqb_data::today(),"deepseek":{"spent":4,"identity":"other","overnight":3},
+        "spentByIdentity":{"deepseek:|fixture-private-row|CNY":25.},"overnightByIdentity":{"deepseek:|fixture-private-row|CNY":20.}}));
+    e.write("history.json",json!({"schema":1,"entries":[{"date":aqb_data::today(),"provider":"deepseek","dailyTotals":{"CNY":25.},"overnightTotals":{"CNY":20.}}]}));
+    let row = e.json("cost --only=deepseek");
+    assert_eq!(row["providers"][0]["todaySpent"], 25.);
+    assert_eq!(row["providers"][0]["overnight"], 20.);
+    assert_eq!(
+        e.json("history --record --only=deepseek")["record"]["providers"][0]["overnight"],
+        20.
+    );
+    let hist = e.json("history --only=deepseek");
+    assert_eq!(hist["cli"]["days"][0]["providers"][0]["overnight"], 20.);
+    assert_eq!(hist["app"]["entries"][0]["overnightTotals"]["CNY"], 20.);
+    assert!(!row.to_string().contains("fixture-private-row"));
+    assert!(!hist.to_string().contains("fixture-private-row"));
+}
+
+#[test]
+fn partial_refresh_exposes_only_valid_per_service_times_and_safe_markers() {
+    let e = Env::new(json!({}));
+    let recent = now();
+    let old = "2000-01-01T12:00:00Z";
+    e.write("last-snapshot.json", json!({"schema":1,"updatedAt":recent,"providers":[
+        {"id":"deepseek","name":"DeepSeek","status":"ok","sampledAt":recent,
+            "metrics":[{"label":"余额","kind":"credit","value":99,"currency":"CNY"}]},
+        {"id":"codex","name":"Codex","status":"warn","sampledAt":old,
+            "metrics":[{"label":"本周","kind":"percent","remainingPercent":10}]},
+        {"id":"trae","name":"Trae","status":"ok","sampledAt":recent,"cached":true,
+            "refreshError":"fixture-private-row","metrics":[{"label":"积分","kind":"credit","value":500}]},
+        {"id":"workbuddy","name":"WorkBuddy","status":"ok","sampledAt":"fixture-private-row",
+            "metrics":[{"label":"积分","kind":"credit","value":999}]},
+        {"id":"doubao","name":"豆包","status":"ok","sampledAt":"2100-01-01T00:00:00Z",
+            "metrics":[{"label":"额度","kind":"credit","value":888}]}
+    ]}));
+    let path = e.root().join("config.json");
+    let ctx = Context {
+        path: &path,
+        ..e.ctx()
+    };
+    let args = ["server".to_owned()];
+    let public = ctx
+        .public_snapshot(&Args::parse(&args, e.root()).unwrap())
+        .unwrap();
+    let rows = list(&public["providers"]);
+    assert!(!public.to_string().contains("fixture-private-row"));
+    assert_eq!(rows[0]["cached"], true);
+    assert_eq!(rows[0]["stale"], false);
+    assert_eq!(rows[1]["sampledAt"], old);
+    assert_eq!(rows[1]["stale"], true);
+    assert_eq!(rows[1]["refreshFailed"], false);
+    assert_eq!(rows[2]["refreshFailed"], true);
+    for row in &rows[3..] {
+        assert!(row["sampledAt"].is_null());
+        assert_eq!(row["stale"], true);
+    }
+    let menu = e.command("swiftbar").unwrap();
+    assert!(!menu.contains("fixture-private-row"));
+    assert!(menu.starts_with("Codex 本周剩 10% · 缓存"));
+    let row = |id: &str| {
+        menu.lines()
+            .skip(1)
+            .find(|line| line.starts_with(id))
+            .unwrap()
+    };
+    assert!(!row("DeepSeek").contains("缓存"));
+    assert!(row("Codex").contains("缓存") && row("Codex").contains("2000"));
+    assert!(row("Trae").contains("刷新失败"));
+    assert!(row("WorkBuddy").contains("时间未知"));
 }

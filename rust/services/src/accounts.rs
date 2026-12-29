@@ -312,9 +312,11 @@ pub fn stale_accounts(cfg: &Value, days: i64, now: i64) -> Value {
 fn mirror(id: &str, p: &mut Value, account: &Value) {
     let selected = text(account, "id");
     let promoting_original = text(p, "activeAccount").is_empty()
-        && selected == "default"
-        && account["fromSingleAccount"] == true;
-    if selected != text(p, "activeAccount") && !promoting_original {
+        && ((selected == "default" && account["fromSingleAccount"] == true)
+            || account["fromImplicitAccount"] == true);
+    // A legacy flat wallet has no selection key before OR after removal.
+    // Invalidate outstanding responses and old snapshots even in that case.
+    if account.is_null() || selected != text(p, "activeAccount") && !promoting_original {
         p["selectionRevision"] = json!(Uuid::new_v4().to_string())
     }
     p["activeAccount"] = json!(selected);
@@ -399,6 +401,21 @@ pub fn account_candidate(cfg: &Value, action: &Value) -> ServiceResult {
         a.as_object_mut().unwrap().remove("isLegacy");
     }
     let active = active_account(cfg, id);
+    // Older lists can omit activeAccount. Only the first, uniquely selected
+    // account with a matching credential mirror ever owned the empty key.
+    if text(p, "activeAccount").is_empty()
+        && !list(&p["accounts"]).is_empty()
+        && account_mirror_matches(id, p)
+        && !rows
+            .iter()
+            .any(|a| a["fromSingleAccount"] == true || a["fromImplicitAccount"] == true)
+    {
+        if let Some(first) = rows.first_mut().filter(|a| {
+            a["id"] == active["id"] && text(a, "quotaRevision") == text(p, "quotaRevision")
+        }) {
+            first["fromImplicitAccount"] = json!(true);
+        }
+    }
     let was_active = text(&active, "id") == key;
     let idx = rows.iter().position(|a| text(a, "id") == key);
     let fallback = text(p, "mode");
@@ -517,6 +534,35 @@ pub fn update_account(path: &Path, base: &Value, action: &Value) -> ServiceResul
     })
 }
 
+/// Both the editor and the durable switch require a live quota observation.
+/// A successful login can still return only a placeholder or reset voucher.
+pub fn verified_account_reading(row: &Value, id: &str) -> bool {
+    row["id"] == id
+        && used(row)
+        && row.get("cached").is_none_or(|v| v == false)
+        && (row["error"].is_null() || row["error"] == "")
+        && parse_time(&row["sampledAt"]).is_some_and(|at| {
+            (chrono::Duration::zero()..=chrono::Duration::seconds(120)).contains(&(Utc::now() - at))
+        })
+        && list(&row["metrics"]).iter().any(|metric| {
+            if text(metric, "label").trim().is_empty() {
+                return false;
+            }
+            match text(metric, "kind") {
+                "percent" => metric["remainingPercent"]
+                    .as_f64()
+                    .is_some_and(|v| (0.0..=100.0).contains(&v)),
+                "credit" => metric["value"]
+                    .as_f64()
+                    .is_some_and(|v| v >= 0. || matches!(id, "deepseek" | "opencode" | "doubao")),
+                "text" if id == "codex" && metric["label"] == "积分余额" => {
+                    metric["value"] == "无限" || text(metric, "value").parse::<u64>().is_ok()
+                }
+                _ => false,
+            }
+        })
+}
+
 /// Private, one-use selection. Keep this in memory until a live read succeeds.
 /// In particular, do not derive Debug or persist a pending change to disk.
 pub struct AccountSwitch {
@@ -567,14 +613,8 @@ impl AccountSwitch {
         let id = &self.provider;
         let snap = json!({"updatedAt":row["sampledAt"],"providers":[row]});
         let cfg = json!({"providers":{(id):self.selected}});
-        if row["id"] != *id
-            || !matches!(text(row, "status"), "ok" | "warn")
-            || list(&row["metrics"]).is_empty()
-            || row["cached"] == true
-            || (!row["error"].is_null() && row["error"] != "")
+        if !verified_account_reading(row, id)
             || !valid_snapshot(&snap)
-            || parse_time(&row["sampledAt"])
-                .is_none_or(|time| !(0..=120).contains(&(Utc::now() - time).num_seconds()))
             || list(&current_accounts(&cfg, &snap)["providers"]).is_empty()
         {
             return Err("目标账户验证失败".into());

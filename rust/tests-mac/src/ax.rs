@@ -104,7 +104,8 @@ impl Object {
         // SAFETY: self is a live AX object whose PID was checked above.
         match unsafe { AXUIElementCopyAttributeValue(self.0, k.0, &mut result) } {
             0 => Ok(Self::take(result)),
-            -25205 | -25212 => Ok(None), // attribute unsupported or missing
+            -25202 | -25204 => Err(STALE_READ), // invalid element or transient IPC error
+            -25205 | -25212 => Ok(None),        // attribute unsupported or missing
             _ => Err(ERR_AX),
         }
     }
@@ -157,19 +158,29 @@ impl Object {
 }
 
 const STATUS_ABSENT: &str = "AXExtrasMenuBar unavailable";
+const STALE_READ: &str = "AX reference expired during a read";
 const STATUS_EMPTY: &str = "AXExtrasMenuBar has no children";
 const LOOKUP_LIMIT: usize = 11;
 
-// Re-query only transient absence before any action. No retry on wrong PID,
+// Re-query a missing or stale status item only before any action. No retry on wrong PID,
 // ambiguous target, missing authorization, or a failed action.
 fn find_status<T>(mut read: impl FnMut(usize) -> Result<T>, mut pause: impl FnMut()) -> Result<T> {
     for attempt in 0..LOOKUP_LIMIT {
         match read(attempt) {
-            Err(STATUS_ABSENT | STATUS_EMPTY) if attempt + 1 < LOOKUP_LIMIT => pause(),
+            Err(STATUS_ABSENT | STATUS_EMPTY | STALE_READ) if attempt + 1 < LOOKUP_LIMIT => pause(),
             result => return result,
         }
     }
     unreachable!()
+}
+
+fn window_transition(read: Result<bool>, expected: bool) -> Result<bool> {
+    // A closing window may disappear between AXWindows and AXTitle.
+    // Poll the next tree within wait's existing deadline. Do not re-press.
+    match read {
+        Err(STALE_READ) => Ok(false),
+        other => other.map(|value| value == expected),
+    }
 }
 
 struct Hit {
@@ -430,7 +441,7 @@ impl App {
     pub fn wait(&self, title: &str, present: bool) -> Result<()> {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(3) {
-            if self.present(title)? == present {
+            if window_transition(self.present(title), present)? {
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(8))
@@ -443,6 +454,17 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn expired_window_reference_is_neither_an_open_nor_a_closed_window() {
+        for expected in [false, true] {
+            assert_eq!(window_transition(Err(STALE_READ), expected), Ok(false));
+            assert_eq!(window_transition(Ok(!expected), expected), Ok(false));
+            assert_eq!(window_transition(Ok(expected), expected), Ok(true));
+            for error in [ERR_OWNER, ERR_AX, "ambiguous window"] {
+                assert_eq!(window_transition(Err(error), expected), Err(error));
+            }
+        }
+    }
+    #[test]
     fn missing_extras_during_repeated_toggles_do_not_repeat_actions() {
         let mut reads = 0;
         let mut pauses = 0;
@@ -454,6 +476,7 @@ mod tests {
                     match reads {
                         5 | 6 => Err(STATUS_ABSENT),
                         7 => Err(STATUS_EMPTY),
+                        9 => Err(STALE_READ),
                         _ => Ok("one QA status item"),
                     }
                 },
@@ -463,11 +486,18 @@ mod tests {
             assert_eq!(handle, "one QA status item");
             presses += 1;
         }
-        assert_eq!((reads, pauses, presses), (15, 3, 12));
+        assert_eq!((reads, pauses, presses), (16, 4, 12));
     }
     #[test]
     fn stop_at_missing_status_budget_and_never_retry_authorization_or_ambiguity() {
-        for err in [STATUS_ABSENT, STATUS_EMPTY, ERR_OWNER, ERR_AX, "ambiguous"] {
+        for err in [
+            STATUS_ABSENT,
+            STATUS_EMPTY,
+            STALE_READ,
+            ERR_OWNER,
+            ERR_AX,
+            "ambiguous",
+        ] {
             let mut count = 0;
             let result: Result<()> = find_status(
                 |_| {
@@ -479,7 +509,7 @@ mod tests {
             assert_eq!(result, Err(err));
             assert_eq!(
                 count,
-                if matches!(err, STATUS_ABSENT | STATUS_EMPTY) {
+                if matches!(err, STATUS_ABSENT | STATUS_EMPTY | STALE_READ) {
                     LOOKUP_LIMIT
                 } else {
                     1

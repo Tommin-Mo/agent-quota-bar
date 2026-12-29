@@ -69,6 +69,11 @@ fn list(v: &Value) -> &[Value] {
 fn hidden(config: &Value, id: &str) -> bool {
     list(&config["hiddenProviders"]).iter().any(|v| v == id)
 }
+/// Hiding a service only changes presentation. The exception is the
+/// opt-in client reader: do not capture a screen for a hidden service.
+pub fn hidden_doubao_without_web(config: &Value) -> bool {
+    hidden(config, "doubao") && balances::doubao_cookie(&config["providers"]["doubao"]).is_err()
+}
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -148,8 +153,8 @@ fn collect_with(
     for id in ids.filter(|id| only.is_empty() || only.contains(id)) {
         let id = id.as_str();
         let cfg = &config["providers"][id];
-        let disabled =
-            cfg.get("enabled").is_some_and(|v| v != true) || (id == "doubao" && hidden(config, id));
+        let disabled = cfg.get("enabled").is_some_and(|v| v != true)
+            || (id == "doubao" && hidden_doubao_without_web(config));
         let mut row = if disabled {
             metrics::base(id, "disabled", vec![], "已停用")
         } else if !aqb_services::account_mirror_matches(id, cfg) {

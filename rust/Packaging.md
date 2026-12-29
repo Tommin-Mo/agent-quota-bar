@@ -1,6 +1,6 @@
 # AgentQuotaBar 原生 Rust 打包
 
-macOS 14 及以上。主程序、后台采样和签到使用同一个 Rust 可执行文件。原生菜单栏应用的版本为 1.0.0，构建号 81，元数据在 [Info.plist](Resources/Info.plist)。生产标识为 `com.tommin.agentquotabar`。签名为本地 ad-hoc，未公证。
+macOS 14 及以上。主程序、后台采样和签到使用同一个 Rust 可执行文件。原生菜单栏应用的版本为 1.0.0，构建号 83，元数据在 [Info.plist](Resources/Info.plist)。生产标识为 `com.tommin.agentquotabar`。签名为本地 ad-hoc，未公证。
 
 ## 离线构建与测试
 
@@ -18,9 +18,9 @@ rust/scripts/install.sh --dry-run
 - 默认正式包位于 `dist/rust/AgentQuotaBar.app`。QA 包位于 `dist/rust/qa/AgentQuotaBar.app`。设置 `AQB_OUTPUT_DIR` 会直接指定放置应用包的目录。两种包需各用一个目录。构建时拒绝把安装目录作为输出。
 - `CARGO_TARGET_DIR` 可指定编译缓存，默认在被 Git 忽略的 `dist/rust/target`。此目录里的中间产物可以通过重新编译生成，应用数据与它相互独立。
 - 生产构建默认包含 [WidgetKit 扩展](../Sources/AgentQuotaWidget/AgentQuotaWidget.swift)。指定 `--without-widget` 可跳过 SwiftUI 扩展和 Swift 编译。菜单栏主程序由 Cargo 直接构建。图标和 SVG 许可声明保留，七个服务的矢量图已编进二进制。
-- Trae、WorkBuddy 的本机客户端模式仍用已有适配器。正式包把 `collector.js`、`local-agents.js`、`trae-crypto.js` 和 `workbuddy-key` 下的 `main.js`、`package.json` 原样放入 `Contents/Resources/ClientCompatibility`。包内不含 Node、Electron、旧版 Swift 主程序或 ChromeSafeStorage。使用此模式需能执行 `/opt/homebrew/bin/node` 或 `/usr/local/bin/node`。仅能在交互式终端通过 nvm 找到 Node 时，后台可能无法使用。
+- Trae、WorkBuddy 的本机客户端模式使用仅限这两个服务的客户端适配器。正式包把 `collector.js`、`trae-crypto.js` 和 `workbuddy-key` 下的 `main.js`、`package.json` 原样放入 `Contents/Resources/ClientCompatibility`。包内不含 Node、Electron、旧版 Swift 主程序或 ChromeSafeStorage。使用此模式需能执行 `/opt/homebrew/bin/node` 或 `/usr/local/bin/node`。仅能在交互式终端通过 nvm 找到 Node 时，后台可能无法使用。
 - `--verify-only` 比对构建信息、架构、资源清单、适配器和签名。`--dry-run` 额外显示拟执行的步骤，均不验证本机账号、运行中的程序或安装权限。ad-hoc 签名能检验包完整性，发布时仍要确认构建目录和源码来源可信。
-- Widget 使用独立签名和现有只读权限。主程序写入 `~/Library/Application Support/AgentQuotaBar/widget-values.json`。构建时检查扩展签名，不保证 ad-hoc 签名的扩展在任意 Mac 上都能正常注册或读取共享文件。
+- Widget 仅有应用沙盒及单个快照文件的只读例外。主程序和后台采样写入 `~/Library/Application Support/AgentQuotaBar/widget-values.json`。构建时检查扩展签名，不保证 ad-hoc 签名的扩展在任意 Mac 上都能正常注册或读取共享文件。
 - QA 使用 `com.tommin.agentquotabar.rustqa`，不带 Widget 和兼容入口。仅使用明确指定的隔离假数据目录启动，运行入口为 `dist/rust/qa/AgentQuotaBar.app/Contents/MacOS/AgentQuotaBar --preview "$FIXTURE_DIR"`。不要把真实用户目录、配置或密钥作为样本。QA 包不能通过安装脚本覆盖正式包。
 
 ## 隔离演练

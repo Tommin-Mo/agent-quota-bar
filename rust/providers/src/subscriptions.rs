@@ -400,7 +400,15 @@ pub(crate) fn opencode(api: &dyn Api, cfg: &Value) -> Result<Value> {
     let mut account = String::new();
     let mut wallet = None;
     if go {
-        let data = api.send(Request::get("https://opencode.ai/zen/go/v1/usage").bearer(key)?)?;
+        // Go documents 401 for an invalid key and 403 for missing coverage.
+        // Do not retry via Console or present a coverage issue as an expired login.
+        let data = api
+            .send(Request::get("https://opencode.ai/inference/go/v1/usage").bearer(key)?)
+            .map_err(|error| match error {
+                Error::Http(401) => Error::Invalid("Go 密钥无效，请在账户管理中更新"),
+                Error::Http(403) => Error::Invalid("Go 额度访问受限，请核对订阅和工作区"),
+                other => other,
+            })?;
         metrics = windows(&data);
         if metrics.is_empty() {
             let mut row = base("opencode", "warn", vec![], "已连接，服务未返回额度窗口");

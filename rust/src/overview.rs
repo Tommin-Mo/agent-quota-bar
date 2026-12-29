@@ -87,7 +87,11 @@ fn recovery(row: &Value, id: &str, cached: Option<&'static str>) -> Recovery {
         ("网络连接失败", "重试", retry())
     } else if has(&["登录配置不一致", "重新选择账户"]) {
         ("账户配置不一致", "重选账户", account())
-    } else if has(&["403", "forbidden"]) {
+    } else if id == "opencode" && has(&["go 额度访问受限"]) {
+        ("Go 额度访问受限", "核对账户", account())
+    } else if id == "opencode" && has(&["go 密钥无效"]) {
+        ("Go 密钥无效", "更新密钥", account())
+    } else if has(&["403", "forbidden", "访问受限"]) {
         ("访问受限", "核对账户", account())
     } else if has(&["401", "过期", "失效", "撤销", "unauthorized"]) {
         ("登录已失效", "重新连接", account())
@@ -329,7 +333,15 @@ impl Entry {
                 } else {
                     aqb_data::format_money(n, currency)
                 };
-                terms.push(format!("今日 −{v}"));
+                let qualifier = if spent["overnight"][&id]
+                    .as_f64()
+                    .is_some_and(|x| x > 0. && x <= n)
+                {
+                    "今日约"
+                } else {
+                    "今日"
+                };
+                terms.push(format!("{qualifier} −{v}"));
             }
             let visible = if t.style == Style::Ink { 5 } else { 3 };
             // Prioritize the main window and depleted quotas in the visible slots.
@@ -690,6 +702,7 @@ impl Panel {
             prev = Some(periodic);
         }
         let page = self.page.min(pages.len() - 1);
+        c.page = page;
         let mut matched = false;
         for (index, &(i, n, h, section, start, end)) in pages[page].iter().enumerate() {
             let periodic = !entries[i].limits.is_empty();
@@ -1519,6 +1532,25 @@ mod tests {
     }
 
     #[test]
+    fn overnight_amount_has_a_qualifier_in_each_theme() {
+        for style in Style::ALL {
+            let row = json!({"id":"trae","status":"ok","metrics":[{"kind":"credit","value":50,"label":"积分"}]});
+            for (adjustment, expected) in [(20., "今日约 −25"), (0., "今日 −25"), (26., "今日 −25")]
+            {
+                let spent = json!({"trae":25,"overnight":{"trae":adjustment}});
+                let e = Entry::build(
+                    &row,
+                    &json!({}),
+                    Theme::new(style, false),
+                    NOW,
+                    &spent,
+                    None,
+                );
+                assert!(e.caption.contains(expected), "{}", e.caption);
+            }
+        }
+    }
+    #[test]
     fn errors_route_to_the_relevant_recovery_without_echoing_responses() {
         for style in Style::ALL {
             for (id, status, reason, action) in [
@@ -1551,6 +1583,18 @@ mod tests {
                     "error",
                     "代理地址无效，请检查设置",
                     Action::Settings(4),
+                ),
+                (
+                    "opencode",
+                    "error",
+                    "Go 额度访问受限",
+                    Action::Account("opencode".into()),
+                ),
+                (
+                    "opencode",
+                    "error",
+                    "Go 密钥无效",
+                    Action::Account("opencode".into()),
                 ),
                 (
                     "claude",
@@ -1732,6 +1776,7 @@ mod tests {
                 panel.page = page;
                 let s = scene(Theme::new(style, false), &panel, rows.clone(), 400.);
                 assert!(s.height <= 400., "{style:?} {}", s.height);
+                assert_eq!(s.page_after(-1), page.checked_sub(1));
                 count += s
                     .paint
                     .iter()

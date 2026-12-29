@@ -36,14 +36,14 @@ pub fn usage_sample(home: &Path, path: &Path) -> RuntimeResult {
     if !aqb_system::owns_background_tasks(home, path) {
         return Err("当前副本不能执行后台采样".into());
     }
-    if aqb_system::gui_running() {
-        return Ok(json!({"skipped":"gui-running"}));
-    }
-    // The running-application check covers older builds. Hold the new worker
-    // lock for the entire fetch and commit, not just the initial GUI probe.
+    // The inexpensive instance lock also covers an app that is still
+    // launching. Avoid querying the running-app catalog on each idle wake.
     let Some(_worker) = aqb_system::acquire_usage_lock(home, path)? else {
         return Ok(json!({"skipped":"busy"}));
     };
+    if aqb_system::gui_running() {
+        return Ok(json!({"skipped":"gui-running"}));
+    }
     sample_with(home, path, aqb_providers::collect_in)
 }
 
@@ -67,7 +67,15 @@ pub(super) fn sample_with(
     let base = load_cache(directory, &current)?;
     let selected = refresh::fresh(&source, &current, &base, &batch, &ids);
     aqb_data::record_only(directory, &selected, &current, &ids).map_err(|_| "后台记录未能保存")?;
-    Ok(
-        json!({"sampled":rows(&selected["providers"]).iter().filter(|p| matches!(text(&p["status"]),"ok"|"warn")).count()}),
-    )
+    let sampled = rows(&selected["providers"])
+        .iter()
+        .filter(|p| matches!(text(&p["status"]), "ok" | "warn"))
+        .count();
+    // The widget needs fresh values even when the GUI is closed. Keep
+    // providers outside this job's scope, and never return account data.
+    let mut out = json!({"sampled":sampled, "warnings":[]});
+    out["snapshot"] = services::merge_snapshot(&current, &base, &selected, &ids);
+    out["config"] = current;
+    publish_widget(home, &mut out);
+    Ok(json!({"sampled":sampled,"warnings":out["warnings"].take()}))
 }

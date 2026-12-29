@@ -72,20 +72,12 @@ fn copy_login_link(c: &mut Scene) {
     );
 }
 fn toggle(c: &mut Scene, x: f64, y: f64, label: &str, enabled: bool, op: &str) {
-    let t = c.theme;
-    let r = rect(x, y, 36., 21.);
-    c.fill(r, if enabled { t.accent } else { t.line }, 10.5);
-    c.fill(
-        rect(x + if enabled { 17. } else { 2. }, y + 2., 17., 17.),
-        if enabled {
-            t.accent.contrast()
-        } else {
-            t.surface
-        },
-        8.5,
+    c.toggle(
+        rect(x - 4., y - 4., 44., 29.),
+        label,
+        enabled,
+        Action::AccountOp(op.to_owned()),
     );
-    let b = c.hit(r.inset(-4., -4.), label, Action::AccountOp(op.to_owned()));
-    b.kind = Native::Toggle(enabled);
 }
 fn field_row(c: &mut Scene, y: f64, f: &Field, value: &Value, saved: bool) {
     let t = c.theme;
@@ -440,9 +432,11 @@ impl Accounts {
                     Action::Remove(key.to_owned()),
                     true,
                 );
-                if name != alias(a) {
+                if all.len() > 1 {
+                    // Use the position in the full list, never a user's name or login identifier.
+                    let number = index * PAGE + i + 1;
                     for target in &mut c.targets[start..] {
-                        target.label = format!("{} {name}", target.label);
+                        target.label = format!("第 {number} 个账户，{}", target.label);
                     }
                 }
                 y += row_height

@@ -17,7 +17,8 @@ mod scanner;
 pub use local::{load_local, local_key, refresh_local, refresh_local_keyed};
 mod display;
 pub use display::{
-    format_money, history_cost, history_days, history_stats, history_values, weekly_lower_bound,
+    format_money, history_cost, history_days, history_stats, history_values, into_history_days,
+    weekly_lower_bound,
 };
 
 #[cfg(test)]

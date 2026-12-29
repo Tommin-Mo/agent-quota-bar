@@ -51,6 +51,31 @@ pub(super) struct Supervisor {
     registered: bool,
     release_ticket: u64,
 }
+impl Supervisor {
+    // An up-to-date local scan also loads the quota ledger. When one is due,
+    // avoid preparing a second copy that would be discarded on completion.
+    fn open_history_read(
+        &self,
+        ledger: &history::Ledger,
+        allow_live: bool,
+        at: i64,
+    ) -> Option<bool> {
+        if !self.ready {
+            return None;
+        }
+        let due = allow_live && !self.sleeping && scan_deadline(self.last_scan, at, true) <= at;
+        if ledger.loading {
+            // A concurrent invalidation already requests one follow-up. Upgrade
+            // that read to a live scan only if the deadline has also arrived.
+            return (due && self.history_dirty && !self.needs_live).then_some(true);
+        }
+        if ledger.days.is_null() {
+            // Put the compact archive on screen before a potentially slow scan.
+            return Some(false);
+        }
+        (due || self.history_dirty).then_some(due)
+    }
+}
 impl Drop for Supervisor {
     fn drop(&mut self) {
         if let Some(t) = self.scheduled.take() {
@@ -60,7 +85,7 @@ impl Drop for Supervisor {
 }
 fn prepare_days(mut data: Value, cfg: &Value) -> Value {
     let history = data["history"].take();
-    data["days"] = aqb_data::history_days(&history, &data["local"], cfg);
+    data["days"] = aqb_data::into_history_days(history, &data["local"], cfg);
     data
 }
 fn take_local(data: &mut Value) -> Value {
@@ -85,7 +110,7 @@ fn freshness(cfg: &Value, snapshot: &Value, at: i64) -> Option<(i64, Option<i64>
     let mut balance = None;
     for id in services::PROVIDERS {
         if cfg["providers"][id]["enabled"] == false
-            || (id == "doubao" && settings::is_hidden(cfg, id))
+            || (id == "doubao" && aqb_providers::hidden_doubao_without_web(cfg))
         {
             continue;
         }
@@ -157,12 +182,18 @@ fn matching_spending(
                                 || source["sampledAt"] == row["sampledAt"])))
             })
         };
-        if spent.is_object() && belongs(incoming) {
-            if spent[id].is_number() {
-                result[id] = spent[id].clone()
+        let source = if spent.is_object() && belongs(incoming) {
+            spent
+        } else if belongs(previous) {
+            old
+        } else {
+            continue;
+        };
+        if source[id].is_number() {
+            result[id] = source[id].clone();
+            if source["overnight"][id].is_number() {
+                result["overnight"][id] = source["overnight"][id].clone();
             }
-        } else if old[id].is_number() && belongs(previous) {
-            result[id] = old[id].clone()
         }
     }
     result
@@ -526,7 +557,7 @@ impl App {
         self.reschedule();
     }
     pub(super) fn refresh(&mut self, only: Vec<String>) {
-        if !self.supervisor.ready {
+        if self.exiting || !self.supervisor.ready {
             return;
         }
         if self.supervisor.sleeping || self.supervisor.offline {
@@ -544,7 +575,7 @@ impl App {
         self.panel.message = None;
         self.supervisor
             .scheduler
-            .record(&self.cfg, now(), only.is_empty());
+            .record_request(&self.cfg, now(), &only);
         self.redraw(Pane::Quota, Motion::None);
         let previous = self.snapshot.clone();
         let revision = self.revision;
@@ -629,7 +660,10 @@ impl App {
             self.signal("预览模式不会提交签到", false);
             return;
         }
-        if !self.supervisor.ready || self.panel.checking || (!manual && !self.supervisor.registered)
+        if self.exiting
+            || !self.supervisor.ready
+            || self.panel.checking
+            || (!manual && !self.supervisor.registered)
         {
             return;
         }
@@ -658,6 +692,12 @@ impl App {
             move |a, out| {
                 a.panel.checking = false;
                 a.settings.checking = false;
+                // The worker has finished persisting the receipt, or recorded
+                // an uncertain result. Do not start a new refresh during quit.
+                if a.exiting {
+                    a.finish_writes(true);
+                    return;
+                }
                 match out {
                     Ok(mut v) => {
                         if version == a.revision && !a.save_busy && !a.account_writing {
@@ -692,8 +732,12 @@ impl App {
         }
     }
     pub(super) fn ensure_history(&mut self) {
-        if self.supervisor.ready && (self.supervisor.history_dirty || self.ledger.days.is_null()) {
-            self.history(false)
+        let allow_live = !self.paths.preview && !self.panel.refreshing && !self.panel.checking;
+        if let Some(live) = self
+            .supervisor
+            .open_history_read(&self.ledger, allow_live, now())
+        {
+            self.history(live);
         }
     }
     pub(super) fn history_opened(&mut self) {
@@ -702,9 +746,6 @@ impl App {
         }
         let n = now();
         self.supervisor.read_at = scan_deadline(self.supervisor.last_scan, n, true);
-        if self.supervisor.read_at <= n && !self.panel.refreshing && !self.panel.checking {
-            self.history(true);
-        }
         self.reschedule();
     }
     pub(super) fn history_closed(&mut self) {
@@ -798,7 +839,6 @@ impl App {
     }
     pub(super) fn accept_receipts(&mut self, base: &Value, disk: &Value) {
         if self.writing()
-            || self.panel.checking
             || !disk["checkin"].is_object()
             || &self.raw["checkin"] != base
             || &disk["checkin"] == base
@@ -822,7 +862,7 @@ impl App {
         {
             return;
         }
-        if !matches!(self.settings.tab, 1..=4) {
+        if !matches!(self.settings.tab, 1 | 2 | settings::AUTOMATION_TAB) {
             return;
         }
         let generation = self.system_changes.revision;
@@ -836,10 +876,11 @@ impl App {
                     1 => aqb_system::notification_status()
                         .unwrap_or_else(|_| json!({"statusText":"权限状态不可用"})),
                     2 => json!(aqb_local_mac::screen_access()),
-                    3 => {
-                        json!({"reminder":aqb_system::doubao_reminder().ok().flatten(),"disk":services::read_config(&p.config).ok()})
-                    }
-                    4 => aqb_system::login_status(),
+                    settings::AUTOMATION_TAB => json!({
+                        "login": aqb_system::login_status(),
+                        "reminder": aqb_system::doubao_reminder().ok().flatten(),
+                        "disk": services::read_config(&p.config).ok(),
+                    }),
                     _ => Value::Null,
                 })
             },
@@ -853,11 +894,11 @@ impl App {
                     match tab {
                         1 => a.settings.notification = v,
                         2 => a.settings.screen = v.as_bool(),
-                        3 => {
+                        settings::AUTOMATION_TAB => {
+                            a.settings.login = v["login"].clone();
                             a.settings.reminder = v["reminder"].as_u64().map(|x| x as u8);
                             a.accept_receipts(&base, &v["disk"]);
                         }
-                        4 => a.settings.login = v,
                         _ => return,
                     }
                     a.redraw(Pane::Settings, Motion::None);
@@ -916,6 +957,29 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn overnight_amount_matches_account_and_sample() {
+        let a = json!({"providers":[{"id":"trae","localAccountID":"A","sampledAt":10}]});
+        let b = json!({"providers":[{"id":"trae","localAccountID":"B","sampledAt":12}]});
+        let estimate = json!({"trae":25,"overnight":{"trae":20}});
+        let observed = json!({"trae":8});
+        assert_eq!(
+            matching_spending(&b, &a, &observed, &b, &estimate),
+            estimate
+        );
+        assert_eq!(
+            matching_spending(&b, &b, &estimate, &a, &observed),
+            estimate
+        );
+        assert_eq!(
+            matching_spending(&b, &a, &estimate, &b, &observed),
+            observed
+        );
+        assert_eq!(
+            matching_spending(&b, &a, &estimate, &a, &estimate),
+            json!({})
+        );
+    }
+    #[test]
     fn spending_only_moves_with_its_own_observation() {
         let s = |id: &str, n: i64| json!({"providers":[{"id":"trae","localAccountID":id,"sampledAt":n}]});
         let a = s("A", 10);
@@ -929,12 +993,56 @@ mod tests {
         assert_eq!(matching_spending(&b, &b, &spent, &b, &json!({})), json!({}));
     }
     #[test]
+    fn opening_history_selects_one_read_and_keeps_a_visible_ledger() {
+        let mut s = Supervisor::default();
+        let mut ledger = history::Ledger::default();
+        assert_eq!(s.open_history_read(&ledger, true, 1300), None);
+        s.ready = true;
+        s.history_dirty = true;
+        s.last_scan = Some(1000);
+        assert_eq!(s.open_history_read(&ledger, true, 1300), Some(false));
+        ledger.days = json!({"today": {}});
+        assert_eq!(s.open_history_read(&ledger, true, 1299), Some(false));
+        assert_eq!(s.open_history_read(&ledger, true, 1300), Some(true));
+        // Previews and ongoing network requests use only cached aggregates.
+        assert_eq!(s.open_history_read(&ledger, false, 1300), Some(false));
+        s.history_dirty = false;
+        assert_eq!(s.open_history_read(&ledger, true, 1299), None);
+        assert_eq!(s.open_history_read(&ledger, false, 1300), None);
+        s.offline = true;
+        assert_eq!(s.open_history_read(&ledger, true, 1300), Some(true));
+        ledger.loading = true;
+        assert_eq!(s.open_history_read(&ledger, true, 1300), None);
+        s.history_dirty = true;
+        assert_eq!(s.open_history_read(&ledger, true, 1299), None);
+        assert_eq!(s.open_history_read(&ledger, true, 1300), Some(true));
+        s.needs_live = true;
+        assert_eq!(s.open_history_read(&ledger, true, 1300), None);
+    }
+
+    #[test]
     fn closed_windows_do_not_repeatedly_read_large_sessions() {
         assert_eq!(scan_deadline(None, 128, true), 128);
         assert_eq!(scan_deadline(Some(120), 200, true), 420);
         assert_eq!(scan_deadline(Some(120), 201, false), 1920);
         assert!(scan_deadline(Some(120), 501, true) <= 501);
         assert_eq!(scan_deadline(Some(550), 501, false), 501);
+    }
+    #[test]
+    fn hidden_doubao_only_needs_a_fresh_web_sample() {
+        let mut cfg = services::default_config();
+        for id in services::PROVIDERS {
+            cfg["providers"][id]["enabled"] = json!(id == "doubao");
+        }
+        cfg["hiddenProviders"] = json!(["doubao"]);
+        let mut snap = json!({"providers":[{"id":"doubao","status":"disabled"}]});
+        let at = 1_700_000_000;
+        assert_eq!(freshness(&cfg, &snap, at), Some((at, None)));
+        cfg["providers"]["doubao"]["cookie"] = json!("fixture");
+        assert_eq!(freshness(&cfg, &snap, at), None);
+        snap["providers"][0] = json!({"id":"doubao","status":"ok",
+            "sampledAt":"2023-11-14T22:13:10Z"});
+        assert_eq!(freshness(&cfg, &snap, at), Some((at - 10, None)));
     }
     #[test]
     fn balance_refresh_cannot_mask_stale_or_missing_subscriptions() {
