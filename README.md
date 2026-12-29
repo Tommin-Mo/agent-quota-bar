@@ -1,78 +1,121 @@
 # AgentQuotaBar
 
-在 macOS 菜单栏查看 Agent 的剩余额度、周期重置、积分和余额。点击图标打开额度概览，点日历查看当天消耗和最近一周的本机 Token。
+在 Mac 菜单栏看 AI 工具还剩多少额度、什么时候重置。点开日历，对照每天的消耗、余额和这台 Mac 上的 Token 用量。
 
-**1.0.0 · build 83**　macOS 14+ · Rust + AppKit · 本机 ad-hoc 签名，未公证
+**1.0.0 · build 83**　macOS 14+　·　Rust + AppKit　·　[从源码安装](#从源码安装)　·　[接入服务](#接入服务)　·　[用量历史](#用量历史)
 
-## 构建和安装
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/previews/quota-dark.png">
+    <img src="docs/previews/quota-light.png" width="390" alt="额度概览。Codex 并列显示三个额度周期和重置倒计时，OpenCode 只显示一条周额度，下方是积分与余额。">
+  </picture>
+</p>
 
-安装 Apple 命令行开发工具和 Rust 稳定版。首次构建先获取锁定依赖。构建、测试和安装脚本在仓库根目录运行。
+<p align="center"><sub>墨绿主题 · 本页截图均由应用使用离线示例数据生成</sub></p>
+
+## 从源码安装
+
+需要 macOS 14 或更新版本、Apple 命令行开发工具和稳定版 Rust。默认同时构建 SwiftUI 桌面小组件。当前版本使用本机 ad-hoc 签名，未公证。
 
 ```bash
+git clone https://github.com/Tommin-Mo/agent-quota-bar.git
+cd agent-quota-bar
 cargo fetch --locked --manifest-path rust/Cargo.toml
-./scripts/test.sh --offline --locked
 ./scripts/build_app.sh
 ./scripts/install.sh --verify-only
-./scripts/install.sh --dry-run
 ```
 
-测试还需要 Node.js，默认桌面小组件需要 Swift 工具链。正式包位于 `dist/rust/AgentQuotaBar.app`。仅构建菜单栏应用可加 `--without-widget`。
+构建产物在 `dist/rust/AgentQuotaBar.app`。以上命令不会更换已安装的应用。只需要菜单栏时，构建命令可改用 `./scripts/build_app.sh --without-widget`。
 
-确认目标为 `/Applications/AgentQuotaBar.app` 后，运行 `./scripts/install.sh --from-dist`。安装器会先备份当前应用、配置、历史和任务文件，退出旧进程后再换包、验签、复核数据并启动。备份存放在 `~/Library/Application Support/AgentQuotaBar-Backups/`，其中可能包含账户凭据，请勿分享。
+要安装或升级到 `/Applications/AgentQuotaBar.app`，在同一目录执行下面的命令。
 
-旧版依赖 Codex、Trae 或 WorkBuddy 本机登录时，可在明确同意后按需迁移。例如 `./scripts/install.sh --from-dist --adopt-local-clients codex,trae,workbuddy`。只填写需要的服务。详情见[打包、迁移和回退](rust/Packaging.md)。
+```bash
+./scripts/install.sh --from-dist
+```
+
+升级时，安装器会先备份和校验旧应用、配置、历史及任务文件，再请求旧进程退出、替换应用并启动。已有的后台任务会继续按设置运行。备份位于 `~/Library/Application Support/AgentQuotaBar-Backups/`。
+
+<details>
+<summary>从 Swift 版迁移</summary>
+
+Rust 版沿用原配置目录。升级后先打开「设置 → 服务与账户」，检查正在使用的账户。需要复用 Codex、Trae 或 WorkBuddy 的本机登录时，按服务选择接入方式。
+
+如果旧版已使用这些本机登录，也可以在安装时用 `./scripts/install.sh --from-dist --adopt-local-clients codex,trae,workbuddy` 替代上面的安装命令。列表只保留你同意接入的服务。详见[迁移、备份与回退](rust/Packaging.md)。
+
+</details>
 
 ## 接入服务
 
-在 **设置 → 服务与账户** 拖动排序、管理显示和账户。隐藏后仍可记录已接入服务的额度。豆包仅通过客户端读取时，隐藏也会暂停读屏。连接异常时查看对应账户的状态。未接入的内置服务仍保留配置入口。
+点击菜单栏图标，再点齿轮进入 **设置 → 服务与账户**。先接入一个服务，刷新后检查读数和更新时间。同一页可以拖动排序、隐藏服务、添加或切换账户。
 
-| 服务 | 可用来源 | 可核对的读数 |
+| 服务 | 接入方式 | 可以查看 |
 | --- | --- | --- |
-| Codex | 本机 CLI 登录、指定登录文件或目录、手动令牌 | 实际返回的周期、重置时间、套餐 |
-| Claude | 手动 OAuth 访问令牌 | 周期与模型额度 |
-| OpenCode | Go 订阅或 Zen 工作区，另可读取本机数据库 | 周期或余额，本机用量和成本 |
-| WorkBuddy | 明确启用的本机客户端或手动凭据 | 有效套餐剩余积分 |
-| Trae | 明确启用的本机客户端或手动凭据 | 积分或请求次数 |
-| 豆包工作 | 已配置的网页登录凭据，或授权读取可见的客户端窗口 | 可用额度、套餐和赠送 |
-| DeepSeek | API Key | 币种、余额、充值与赠送 |
+| Codex | 本机 CLI 登录、指定登录文件或目录、访问令牌 | 5 小时、周、月等可用周期，重置时间与套餐 |
+| Claude | Claude Code 授权令牌 | 短周期、周额度及独立模型额度 |
+| OpenCode | Go 订阅 API Key 或 Zen 工作区 Cookie | 周期额度或工作区余额，本机用量与成本 |
+| WorkBuddy | 本机客户端、访问令牌或 Cookie | 有效套餐的剩余积分 |
+| Trae | 本机客户端或对应版本的访问令牌 | 套餐积分或各类请求余量 |
+| 豆包工作 | 网页登录凭据，或授权读取可见的官方客户端窗口 | 可用额度、套餐和赠送分项 |
+| DeepSeek | 开放平台 API Key | 账户余额、充值余额、赠金与币种 |
 
-还可通过[本地文件](rust/providers/README.md#自定义服务导入)接入其他服务。不会自动从浏览器提取登录信息。Trae、WorkBuddy 的本机模式保留原来的客户端兼容适配器，需要可供后台运行的 Node.js。也可选择手动模式。[采集口径和边界](rust/providers/README.md)
+服务端提供一个周期时，概览只画一条进度条。提供多个周期时，每个周期分别显示剩余量和可用的重置倒计时。各服务的返回字段会随套餐而变化。
 
-### 切换账户
+- **切换账户**会先查询目标账户。验证成功后才保存选择，失败时继续显示原账户。这只改变 AgentQuotaBar 监视的对象，不会改写 IDE 的登录文件。
+- **隐藏服务**只影响显示，已接入的服务仍可能继续采样。豆包仅通过客户端读取时，隐藏会暂停读屏。
+- **本机客户端模式**下，Trae 和 WorkBuddy 需要后台任务能找到 Node.js。使用手动凭据时可走 Rust 原生查询。应用不内置 Node.js 或 Electron。
 
-多账户服务可从额度行或账户列表切换。先读取目标账户额度，验证成功且选择仍有效才保存。切换失败保留原账户。打开列表时定位到正在使用的账户，新增后定位到新卡片。重名账户按列表顺序编号，建议给常用账户起不同的名字。若要移除正在使用的账户且还有其他账户，先选好接替者。相同 Codex 登录文件无法重复添加。此操作只改变 AgentQuotaBar 监视的账户，不改写 IDE 的登录文件，也不代替 OAuth 登录。[切换逻辑及参考实现](docs/cc-switch-feature-audit.md)
+还可以[导入其他服务的 JSON 额度快照](rust/providers/README.md#自定义服务导入)。详见[各服务的采集口径](rust/providers/README.md)和[账户切换逻辑](docs/cc-switch-feature-audit.md)。
 
-### 读懂用量历史
+## 用量历史
 
-- 按自然月排日历。35 日滚动数据窗口仍用于归档与读取，月历不会凑满 35 格。空白日、确认无消耗、只有额度或只有本机用量分别处理。
-- 同一行看当天消耗与末次剩余。多账户同一周期按百分点累计，末次剩余取最后观测的账户。单击服务查看近七天明细。首笔读数建立基线，重置、充值、换账户、币种变化和缺测都影响差分，实际账单以服务端为准。
-- 本机 Token 只来自当前 Mac 可读取的 Codex 会话和 OpenCode 数据库。不会由余额变化推算 Token。日历优先用已有摘要，日期切换直接查内存，源文件核对在后台执行。
-- 缓存保留最后成功时间。网络故障、身份变化及重复样本不会作为新的当天消耗入账。[历史数据测试](rust/data/README.md)
+点击概览里的日历图标，选一天看各服务的**当日消耗**和**末次剩余**。再点一行，可以查这个服务近七天的逐日记录。日历按自然月排版，日常采样保留最近 35 天，跨月也能对照。
 
-### 设置和自动化
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/previews/history-dark.png">
+  <img src="docs/previews/history-light.png" width="912" alt="用量历史。左侧是自然月日历，右侧逐项对照消耗和剩余，下方是七天 Token 趋势与所选日期的来源。">
+</picture>
 
-- **外观与菜单栏** 支持墨绿、水墨账簿、靛蓝双环和赤陶，分别适配浅色、深色和跟随系统。
-- **通知与分级** 管理低额度提醒、阈值和颜色。通知送达还受系统授权、专注模式等设置影响。
-- **自动化** 管理登录项、Trae 与 WorkBuddy 的签到，以及单独授权的豆包工作自动签到。豆包按北京时间运行。提醒和领取是独立选项，活动接口可能拒绝请求。已预约但结果未确认时，当天不再发起领取。
-- **运行与关于** 提供刷新间隔、代理、数据位置和诊断。主程序与后台辅助任务共用同一份配置。勿同时运行多个版本。
+**为什么有消耗，却看不到 Token？** 额度来自服务端或客户端的读数。本机 Token 只统计这台 Mac 上可读取的 Codex 会话和 OpenCode 数据库。其他设备的使用可能让额度下降，但本机没有对应记录。缺少记录时留空。切换日期复用已有汇总，不会每点一天就重扫会话文件。
 
-## 文件与集成
+**为什么当日消耗加剩余不等于 100%？** 当日消耗从当天可对照的采样计算，周期可能几天前就已经开始。切换账户后，各账户先分别计算差值，同一周期的消耗按百分点汇总，剩余取最后观测的账户。多个周期显示「最低值」时，指末次采样里剩余比例最低的周期。
 
-配置和统计默认在 `~/.config/agent-quota/`。`config.json` 可能含明文凭据，保留私有权限。`history.json` 保存每日额度，`usage.json` 存放当日计量基线，`local-usage.json` 保存本机统计与断点，`last-snapshot.json` 提供上次读数。清空缓存可能使旧来源无法恢复，请在变更前单独备份。
+**如何区分没有使用和没有数据？** 「未见消耗」表示可比较的读数没有下降。「仅余额」表示只有余额，缺少推算消耗的依据。跨日估算带有 `≈`，只能确认下限时带有 `≥`。离线时保留最后成功时间，实际扣费以服务账单为准。[历史统计细节](rust/data/README.md)
 
-| 入口 | 用途 |
+## 提醒与自动签到
+
+- **通知与分级**可以调整警戒值、危险值和颜色。收不到提醒时，检查 macOS 通知权限和专注模式。
+- **自动化**可以设置登录时启动、签到时间，以及 Trae 和 WorkBuddy 的自动签到。新配置默认开启这两个服务共用的签到开关。只想看额度时，请在接入账户前关闭。
+- **豆包工作**的提醒和后台领取分别设置。正式安装并配置网页登录凭据后，单独开启「后台自动签到」，从次日开始按北京时间执行。只给读屏权限无法后台领取。更换豆包登录信息后，需要重新开启。
+
+豆包领取使用非公开活动接口，平台可能拒绝请求或限制奖励。结果不明时，当天不会再次提交。请在官方客户端核对实际到账金额。
+
+在「外观与菜单栏」可选墨绿、水墨账簿、靛蓝双环和赤陶四种主题，支持浅色、深色或跟随系统。「运行与关于」提供刷新间隔、代理设置、数据目录和连接诊断。
+
+## 数据与隐私
+
+默认数据目录为 `~/.config/agent-quota/`。**配置和安装备份可能包含明文凭据**，请保留私有权限。提交问题时，移除账户名、路径、凭据和真实用量，不要上传配置、备份或整份快照。
+
+| 文件 | 保存内容 |
 | --- | --- |
-| [命令行](docs/CLI.md) | `./scripts/quota help`，调用同一 Rust 程序 |
-| [浏览器扩展](browser-extension/README.md) | 只读取本机回环地址发布的精简快照 |
-| [SwiftBar 和 xbar](rust/cli/README.md) | `scripts/agent-quota.swiftbar.js` 使用 Rust 命令行入口 |
-| [WidgetKit](Sources/AgentQuotaWidget/AgentQuotaWidget.swift) | SwiftUI 小组件读取主程序生成的精简展示数据 |
-| [界面规范](docs/UI_GUIDELINES.md) | 额度、历史、设置、交互与主题 |
-| [发布验证](docs/RUST_RELEASE.md) | 架构、验证步骤、性能口径与限制 |
+| `config.json` | 账户、偏好设置与签到状态 |
+| `history.json`、`usage.json` | 每日额度记录及计量基线 |
+| `local-usage.json` | 本机统计和增量读取断点 |
+| `last-snapshot.json` | 最近一次额度快照 |
 
-菜单栏、窗口和原生绘制在 `rust/src/`。配置、账户、通知与调度在 `rust/services/`。采集、历史与提交分别位于 `rust/providers/`、`rust/data/`、`rust/runtime-core/`。平台集成在 `rust/system/` 和 `rust/local-mac/`。系统诊断与窗口测试详见[专用测试工具](rust/tests-mac/README.md)。
+源会话被移除后，部分本机统计可能只剩归档。清理前请先备份。卸载时，先在「自动化」关闭登录时启动并退出应用。等后台任务结束后，用 `./scripts/uninstall.sh --app --dry-run` 预览范围。去掉 `--dry-run` 后会卸载应用及两项后台任务，保留配置与历史。`--purge` 会额外删除默认配置目录和已确认归属的小组件数据，独立安装备份仍会保留。
 
-主程序仅提供 Rust 构建。Swift 工具链仅用于桌面小组件。服务的独立本机适配器由 Rust 进程按需调用，不能单独运行采集、安排签到或改写应用配置。
+## 命令行与开发
 
-## 卸载
+菜单栏、窗口、命令行、历史统计和后台调度使用同一个 Rust 可执行文件。桌面小组件使用 WidgetKit，浏览器扩展读取本机回环地址上的精简快照。
 
-先在自动化页关闭登录时启动，再退出应用。用 `./scripts/uninstall.sh --dry-run` 查看会移除的后台任务。加 `--app` 一并卸载应用，默认保留配置和历史。`--purge` 会移除配置目录和已确认属于本应用的小组件额度文件，保留独立备份。
+```bash
+./scripts/quota help
+./scripts/quota snapshot --only=codex --pretty
+./scripts/quota history
+```
+
+`snapshot` 会请求服务端。检查每个服务的 `status` 与 `sampledAt`，进程成功退出并不代表每个账户都已连接。
+
+完整测试需要 Node.js、Swift 工具链及已下载的 Cargo 依赖。在仓库根目录执行 `./scripts/test.sh --offline --locked`。测试使用隔离数据。实机测试环境、物理内存和窗口响应时间见[发布核验](docs/RUST_RELEASE.md)。
+
+[CLI 命令](docs/CLI.md) · [浏览器扩展](browser-extension/README.md) · [SwiftBar 与 xbar](rust/cli/README.md#swiftbar-与-xbar) · [小组件](Sources/AgentQuotaWidget/AgentQuotaWidget.swift) · [界面规范](docs/UI_GUIDELINES.md) · [窗口测试](rust/tests-mac/README.md)
