@@ -1,12 +1,7 @@
 # AgentQuotaBar 浏览器扩展
 
-这是一个**只读查看器**，不是 Cookie 采集器：
+1. 构建或安装 Rust 正式包。在仓库根目录运行 `./scripts/quota server`，保持前台进程运行。
+2. 在 Chrome 的 `chrome://extensions` 启用开发者模式，选择“加载已解压的扩展程序”，打开此目录。
+3. 点击扩展图标读取当前快照。终端按 Control-C 结束服务。
 
-1. 在本机启动：
-   ```bash
-   node scripts/quota-server.js
-   ```
-2. Chrome → `chrome://extensions` → 开发者模式 → 加载已解压的扩展 → 选这个目录。
-3. 点扩展图标查看当前额度。
-
-它只访问 `http://127.0.0.1:17890/snapshot`，不读取网页 Cookie，不上传任何数据。
+扩展读取 `http://127.0.0.1:17890/snapshot`。默认使用已保存的可见服务摘要，不读取网页 Cookie。旧的 `node scripts/quota-server.js` 调用方式仍会转交 Rust 程序。

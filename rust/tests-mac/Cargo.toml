@@ -1,0 +1,13 @@
+[package]
+name = "aqb-qa"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# No QA code or Accessibility APIs are linked into the shipping application.
+[workspace]
+
+[dependencies]
+libc = "0.2.191"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication"] }

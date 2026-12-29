@@ -1,38 +1,27 @@
-# CC Switch 参考审查
+# CC Switch 源码核对与账户切换
 
-审查对象：[farion1231/cc-switch](https://github.com/farion1231/cc-switch)，`v4.0.51`，MIT。
-它是 Tauri 2 + Rust + React 的完整管理台，不是 Swift 库；可复用的是配额算法、数据模型和交互规则，不是运行时依赖。
+本次对照了 [farion1231/cc-switch 的 c4c6674](https://github.com/farion1231/cc-switch/tree/c4c6674d53fcbe511d9880bd089f2ee062ab169a)，2026 年 12 月 29 日取得，MIT。对照仓库留在开发目录外。下述功能用 AgentQuotaBar 的 Rust 服务和 AppKit 控件独立实现。没有引入 CC Switch 的运行时、数据库和登录状态。
 
-## 已采用
+## 采用的做法
 
-- Codex 套餐名：`prolite → Pro 100`、`pro → Pro 200`、`promax → Pro 500`，以及 Business / Enterprise / Edu。来源：`src-tauri/src/services/subscription.rs` 的 `codex_plan_label`。
-- 消耗节奏：已用百分比对比周期已过时间，分为宽裕 / 正常 / 偏快 / 极快。参考 `src/components/quota/quotaPace.ts`。
-- 零用量隐藏占位重置时间；重置券查询与最早到期日。参考 `subscription.rs` 的 `query_codex_reset_credits`。
+| 上游代码 | 这里的实现 | 验证 |
+| --- | --- | --- |
+| [一个登录对应一张卡](https://github.com/farion1231/cc-switch/blob/c4c6674d53fcbe511d9880bd089f2ee062ab169a/src-tauri/src/services/provider/official_account_cards.rs) | [账户列表](../rust/src/accounts/layout.rs)直接显示登录来源、活动状态和当前额度。多账户时额度页提供切换入口。 | 两个 Codex 来源、四主题及深浅模式。选择同一本机登录文件会被拒绝。 |
+| [选择与提交](https://github.com/farion1231/cc-switch/blob/c4c6674d53fcbe511d9880bd089f2ee062ab169a/src-tauri/src/services/provider/mod.rs#L8196-L8358) | [准备与确认](../rust/services/src/accounts.rs)先在内存构造单账户查询，取得真实有效读数后再比较磁盘配置并提交。 | 失效、超时、取消、陈旧数据、选错目标和并发变更均不覆盖原选择。 |
+| [核对账户归属](https://github.com/farion1231/cc-switch/blob/c4c6674d53fcbe511d9880bd089f2ee062ab169a/src-tauri/src/services/workbuddy_account/mod.rs#L909-L968) | [复用验证读数](../rust/runtime-core/src/account.rs)核对服务、账户、凭据版本与选择版本。当天计量和签到回执分别检查归属。 | A → B → A 后迟到的旧响应无效。插入备用账户不会丢掉原账户当天已记的消耗。 |
 
-## 值得继续采用
+切换作用于 AgentQuotaBar 自身。用户可以选择本机 CLI、指定登录文件、独立目录或已保存的手动来源。外部 IDE、浏览器与 CLI 的当前登录不变。本机路径按明确位置比较，不读取凭据来判断两个文件是否属于同一人，也不会因标签不同而重复添加相同路径。不同文件、符号链接或手动令牌可能仍对应同一外部账户。
 
-| 能力 | CC Switch 位置 | 对 AgentQuotaBar 的价值 | 建议 |
-|---|---|---|---|
-| Claude / Gemini 官方订阅额度 | `services/subscription.rs` 的 `query_claude_quota`、`query_gemini_quota` | 补齐当前只有 Codex / OpenCode / DeepSeek 等服务的覆盖 | 优先做 Claude |
-| 本地会话用量扫描 | `session_manager/providers/*`、`commands/usage.rs` | 显示 Token、模型、缓存命中、成本趋势，而不只是剩余百分比 | 先做 Codex/OpenCode |
-| 用量仪表盘 | `src/components/usage/UsageDashboard.tsx` | 趋势、热力图、按服务/模型统计 | 与现有历史窗口合并，不另起一套 |
-| 账号授权中心 | `src/components/settings/auth`、`commands/auth.rs` | 多 ChatGPT/Claude 账号、套餐和额度状态 | 复用我们的 AccountStore 壳 |
-| 首次写入备份 / 原子写 | `database/backup`、配置写入路径 | 防止切换主题/账号时损坏配置 | 低成本补齐 |
-| 版本与安装诊断 | README「CLI 工具管理」 | 检测重复安装、版本落后 | 可选 |
-| 端点测速 | `EndpointSpeedTest` | 判断本地 Agent 接入地址是否可用 | 可选 |
+## 失败处理
 
-## 不建议复制
+- 网络核验只带目标服务必要的配置。目标没有可用额度、返回了缓存、采样超过 120 秒或校验过程中活动账户已变更，都不会提交。
+- 移除当前账户且仍有备选时，先明确切换到一个已验证的账户。移除最后一个手动账户后不会自动恢复曾经使用的客户端登录。
+- 首次从单账户创建列表时，原来的本地归属键继续有效。迁移标记仅适用于这一步产生的默认卡。已存在且名称相同的账户不自动合并。
+- 保存账户和写入历史的结果分别处理。若选择已保存而历史落盘失败，提示需重新读取额度。不会把旧账户的余额记给新账户。
+- 旧版参考笔记可用 `git show 040f31d:docs/cc-switch-feature-audit.md` 回顾。套餐名另核对 [Codex 官方代码](https://github.com/openai/codex/blob/main/codex-rs/tui/src/subscription.rs)。
 
-- 本地路由、协议转换、故障转移、聚合模式：属于代理运行时，和只读额度监控是两种产品。
-- 90+ 供应商预设、供应商切换、项目快照：直接使用 CC Switch，不在 AgentQuotaBar 里重建。
-- MCP / Skills / 提示词 / 会话管理 / 云同步：体量大且不服务于“哪个服务先耗尽”。
-- CLI 升级、WSL、Deep Link：与核心目标无关。
+## 分页与重名
 
-## 建议顺序
-
-1. Claude 官方订阅额度；
-2. Codex / OpenCode 本地会话用量（Token、模型、缓存、成本）；
-3. 设置备份 / 原子写；
-4. 端点测速与安装诊断。
-
-原则：AgentQuotaBar 保持“只读额度监控 + 消耗判断”，配置切换和代理能力交给 CC Switch，避免重复造轮子。
+- 同名卡片按列表顺序编号，数字随同名项增删变化，切换仍使用本地唯一编号。登录路径、原始账号标识和凭据不作为缺失名称的回退值。
+- 新增成功后按保存的编号定位，重开时定位当前账户。验证失败保留原选择和页码，删除末页最后一项会回到有效页面。
+- 六张同名测试卡在隔离应用中验证翻页及重开。真实环境只有一个可用登录时，不创建第二个假登录，也不声称验证过两份真实登录间的切换。

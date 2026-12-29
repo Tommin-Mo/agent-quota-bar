@@ -22,7 +22,7 @@ usage() {
   -h, --help   显示本帮助
 
 注意：开机自启动使用 SMAppService 登录项，与 LaunchAgent 无关；
-      卸载前可在 App 设置 → 通用里关闭“开机自启动”。
+      卸载前可在 App 设置 → 自动化里关闭“登录时启动”。
 EOF
 }
 

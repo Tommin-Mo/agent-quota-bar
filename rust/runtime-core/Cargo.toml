@@ -1,0 +1,18 @@
+[package]
+name = "aqb-runtime-core"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aqb-data = { path = "../data" }
+aqb-services = { path = "../services" }
+aqb-providers = { path = "../providers" }
+aqb-system = { path = "../system" }
+aqb-local-mac = { path = "../local-mac" }
+chrono = "0.4"
+serde_json = "1"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

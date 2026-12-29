@@ -1,51 +1,15 @@
-# Motion language
+# 窗口与转场
 
-AgentQuotaBar is an operating surface, not a showcase. Motion explains a state
-change or confirms an action; it never makes the user wait for choreography.
+动效帮助定位当前行、选中日期或切换的内容范围。原生窗口接收交互后立即更新模型。过渡层只表达变化，不接管点击。
 
-## One scale
+| 场景 | 行为 |
+| --- | --- |
+| 打开窗口 | 显示内容，短距离入场，透明度从 0.82 回到 1。 |
+| 服务展开 | 保留原服务的位置和字体，变化范围从该行开始，后面的内容随可见高度移动。 |
+| 日期选择 | 跟随选中的日期和日账目，保留日历框架。按月份切换时更新实际月长和星期。 |
+| 设置与账户 | 顶部导航稳定，只过渡内容区域。输入、焦点和开关通过 AppKit 控件反馈。 |
+| 减少动态效果 | 跳过自定义转场，仍立刻显示新状态。 |
 
-| Duration | Use |
-|---|---|
-| 120 ms | feedback: value change, check-in status, hint |
-| 180 ms | routine state: expand, page, scope, conditional field |
-| 240 ms | spatial/layout transition |
-| 100 ms | exit |
+[实现](../rust/src/runtime/windows.rs)采用短时 Core Animation 图层，通常为 140–200 毫秒。过渡复用已有画面，按新状态更新目标，结束时移除临时图层。窗口关闭后不保留动效定时器。不要引入持续运行的渲染循环、网页引擎或为静态内容预先构建隐藏窗口。
 
-Entrances use `cubic-bezier(0.16, 1, 0.3, 1)` (`QuotaMotion.enterEase`).
-Exits use a faster deceleration. No bounce, elastic, or looping decoration.
-All motion lives in `Sources/AgentQuotaBar/QuotaMotion.swift`; new code must use
-those constants rather than inventing a duration.
-
-## State map
-
-- **Panel structural change**: rows fade in with a 3 pt rise. Same-order data
-  refreshes do not replay the entrance.
-- **Changed primary value**: only the changed number gets a 120 ms fade/2 pt
-  settle; unchanged rows stay still.
-- **Expand / collapse**: detail enters with a 180 ms fade/3 pt rise; collapse
-  removes immediately so an interrupted re-tap cannot leave a stale row.
-- **Pager / settings page**: new page fades in without translation; the old
-  page is hidden synchronously so the next layout is deterministic. Pages have
-  no spatial relationship, so a vertical move would only expose the layout jump.
-- **History month / scope**: calendar fades in with a 2 pt rise; selected-day
-  details use feedback timing.
-- **Conditional fields** (fixed service, custom proxy, manual setup): reveal
-  with the same standard transition.
-- **Header hint**: short feedback fade.
-- **Drag reorder**: direct manipulation, no layout animation.
-
-## Constraints
-
-- Only opacity and transform; no animated blur or shadow. The rare account
-  sheet height change is the one AppKit frame change, and it is disabled under
-  Reduce Motion.
-- Animations are layer-local; large surfaces get one layer, not per-row layers.
-- Re-entrant calls do not restart from zero: a running entrance is allowed to
-  finish, so rapid page/month/value changes settle on the final state without
-  a one-frame flash.
-- `NSWorkspace.accessibilityDisplayShouldReduceMotion` disables movement,
-  animated entrances, the account-sheet frame animation, and the rating
-  popover's built-in animation. All final states remain visible without motion.
-- No background loops; polling and network work remain on their existing
-  schedules.
+测试至少覆盖连续开关、快速反向选日、切换主题、单周期、跨月和减少动态效果。测量时区分 AXPress 到 AXWindow 可见的耗时、屏幕首帧和动画结束。静态截图只能验证最终布局。

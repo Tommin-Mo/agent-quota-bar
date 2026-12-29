@@ -1,0 +1,15 @@
+[package]
+name = "aqb-cli"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aqb-data = { path = "../data" }
+aqb-services = { path = "../services" }
+aqb-providers = { path = "../providers" }
+chrono = "0.4"
+httparse = "1"
+libc = "0.2"
+serde_json = "1"
+tempfile = "3"

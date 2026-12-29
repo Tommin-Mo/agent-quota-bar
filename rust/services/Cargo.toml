@@ -1,0 +1,19 @@
+[package]
+name = "aqb-services"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[lib]
+name = "aqb_services"
+
+[dependencies]
+aqb-data = { path = "../data" }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+libc = "0.2"
+serde_json = "1"
+tempfile = "3"
+url = "2"
+uuid = { version = "1", features = ["v4"] }

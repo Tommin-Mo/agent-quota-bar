@@ -3,10 +3,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..');
 const extension = fs.readFileSync(path.join(root, 'browser-extension/popup.js'), 'utf8');
-const swiftbar = fs.readFileSync(path.join(root, 'scripts/agent-quota.swiftbar.js'), 'utf8');
+const swiftbar = path.join(root, 'scripts/agent-quota.swiftbar.js');
 
 test('browser popup distinguishes transport failure, unreadable data, empty and recovery', async () => {
   const list = { appendChild() {} };
@@ -43,19 +45,34 @@ test('browser popup distinguishes transport failure, unreadable data, empty and 
   }
 });
 
-test('SwiftBar distinguishes subprocess errors, empty service lists and recovery', () => {
-  for (const [result, expected] of [
-    [{ status: null, stdout: '' }, '额度读取失败'],
-    [{ status: 0, stdout: 'bad data' }, '额度读取失败'],
-    [{ status: 0, stdout: '{"providers":[]}' }, '没有启用的服务'],
-    [{ status: 0, stdout: '{"providers":[{"name":"Fixture","presentation":{"score":2,"tier":3}}]}' }, '额度未触发警戒'],
-  ]) {
-    const lines = [];
-    vm.runInNewContext(swiftbar, {
-      __dirname: root, process: { execPath: process.execPath },
-      require: id => id === 'path' ? path : { spawnSync: () => result },
-      console: { log: line => lines.push(line) },
-    });
-    assert.equal(lines[0], expected);
-  }
+test('SwiftBar plugin handles unavailable data, hidden services, empty output and recovery', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'quota plugin '));
+  t.after(() => fs.rmSync(home, {recursive:true, force:true}));
+  const link = path.join(home, 'quota.1m.js');
+  fs.symlinkSync(swiftbar, link);
+  const config = path.join(home, 'config.json');
+  const cache = path.join(home, 'last-snapshot.json');
+  const env = {...process.env, HOME:home, AGENT_QUOTA_CONFIG:config};
+  const run = (cmd, ...args) => execFileSync(cmd, args, {env, encoding:'utf8', timeout:5000});
+  const first = () => run(link).split('\n')[0];
+  const settings = v => fs.writeFileSync(config, JSON.stringify(v));
+  assert.equal(first(), '额度读取失败');
+  settings({});
+  fs.writeFileSync(cache, 'bad data');
+  assert.equal(first(), '额度读取失败');
+  const ids = ['codex','trae','workbuddy','claude','opencode','doubao','deepseek'];
+  settings({providers:Object.fromEntries(ids.map(id => [id,{enabled:false}]))});
+  assert.equal(first(), '没有启用的服务');
+  fs.writeFileSync(cache, JSON.stringify({schema:1, updatedAt:new Date().toISOString(), providers:[
+    {id:'codex',name:'Codex',status:'ok',metrics:[{kind:'percent',label:'本周',remainingPercent:82}]},
+  ]}));
+  settings({hiddenProviders:['codex']});
+  assert.equal(first(), '没有启用的服务');
+  settings({});
+  assert.equal(first(), '额度未触发警戒');
+  const rendered = run(link);
+  assert.match(rendered, /Codex +本周剩 82%/);
+  assert.equal(run(process.execPath, swiftbar), rendered);
+  assert.equal(run(path.join(root, 'scripts/quota'), 'swiftbar'), rendered);
+  assert.match(rendered, /立即刷新 \| refresh=true/);
 });
