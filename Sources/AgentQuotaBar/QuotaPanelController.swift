@@ -37,7 +37,7 @@ final class QuotaPanelController: NSViewController {
             self.refreshAppearance()
         }
         root.wantsLayer = true
-        root.layer?.cornerRadius = 18
+        root.layer?.cornerRadius = 12
         root.layer?.masksToBounds = true
         view = root
         preferredContentSize = view.frame.size

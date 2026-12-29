@@ -57,6 +57,52 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    // The OS owns the recurring reminder. It is independent of automatic claims
+    // and never changes results, lastDate or the low-quota notification switch.
+    static let doubaoReminderID = "doubao-work-daily-reminder"
+
+    static func reminderRequest(hour: Int) -> UNNotificationRequest? {
+        guard (0...23).contains(hour) else { return nil }
+        let clock = DateComponents(timeZone: TimeZone(identifier: "Asia/Shanghai"), hour: hour, minute: 0)
+        let content = UNMutableNotificationContent()
+        content.title = "豆包工作 · 每日签到"
+        content.body = "打开豆包客户端查看今日活动。已领取可忽略。"
+        return UNNotificationRequest(identifier: doubaoReminderID, content: content,
+                                     trigger: UNCalendarNotificationTrigger(dateMatching: clock, repeats: true))
+    }
+
+    func readDoubaoReminder(_ completion: @escaping (Int?) -> Void) {
+        center.getPendingNotificationRequests { requests in
+            let request = requests.first { $0.identifier == Self.doubaoReminderID }
+            let hour = (request?.trigger as? UNCalendarNotificationTrigger)?.dateComponents.hour
+            DispatchQueue.main.async { completion(hour) }
+        }
+    }
+
+    func setDoubaoReminder(hour: Int?, completion: @escaping (Bool) -> Void) {
+        guard let hour else {
+            center.removePendingNotificationRequests(withIdentifiers: [Self.doubaoReminderID])
+            center.removeDeliveredNotifications(withIdentifiers: [Self.doubaoReminderID])
+            completion(true)
+            return
+        }
+        guard let request = Self.reminderRequest(hour: hour) else { completion(false); return }
+        requestAuthorization { [self] granted in
+            guard granted else { completion(false); return }
+            center.add(request) { error in DispatchQueue.main.async { completion(error == nil) } }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        guard response.notification.request.identifier == Self.doubaoReminderID,
+              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { completionHandler(); return }
+        DispatchQueue.main.async {
+            DoubaoQuota.openClient()
+            completionHandler()
+        }
+    }
+
     // MARK: - 检查
 
     func check(snapshot: QuotaSnapshot, config: ConfigStore) {

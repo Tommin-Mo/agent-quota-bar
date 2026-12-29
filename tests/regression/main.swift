@@ -1,4 +1,5 @@
 import AppKit
+import UserNotifications
 
 // All disk-backed stores below are confined to the disposable test configuration.
 guard let fixture = ProcessInfo.processInfo.environment["AGENT_QUOTA_CONFIG"],
@@ -85,6 +86,60 @@ let spillBefore = spillStore.summarySync(for: previousDay, providers: ["codex"])
 let spillToday = spillStore.summarySync(for: usageDay, providers: ["codex"])
 check(spillBefore.tokens == 15 && spillToday.tokens == 1650 + 120,
       "midnight-spanning rollout splits by event timestamp")
+
+// A missing rollout must not erase a whole day, or be added twice on recovery.
+do {
+    let home = usageHome.appendingPathComponent("rotation")
+    let root = home.appendingPathComponent(".codex/sessions")
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let unique = UUID().uuidString
+    let a = root.appendingPathComponent("rollout-private-" + unique + ".jsonl")
+    let b = root.appendingPathComponent("second.jsonl")
+    let store = LocalUsageStore(home: home)
+    func read() -> LocalUsageSummary {
+        LocalUsageStore(home: home).summarySync(for: usageDay, providers: ["codex"])
+    }
+    try! usageLines.joined(separator: "\n").write(to: a, atomically: true, encoding: .utf8)
+    try! usageEvent(60, 60).write(to: b, atomically: true, encoding: .utf8)
+    let copied = root.appendingPathComponent("copy-" + unique + ".jsonl")
+    try! FileManager.default.copyItem(at: a, to: copied)
+    check(read().tokens == 1710 && read().tokens == 1710, "matching rollout UUID and repeat scans cannot double count")
+    let cached = read()
+    check(cached.models == ["gpt-test"] && cached.tokens == 1710, "unchanged files restore model metadata directly from source")
+    let data = try! String(contentsOf: store.archiveURL, encoding: .utf8)
+    let mode = try! FileManager.default.attributesOfItem(atPath: store.archiveURL.path)[.posixPermissions] as? NSNumber
+    check(![unique, "private", "gpt-test", "second.jsonl", "payload"].contains(where: { data.contains($0) }) &&
+        mode?.intValue == 0o600, "local totals persist privately without model names, paths or session text")
+    let oldTime = try! b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+    try! usageEvent(70, 70).write(to:b, atomically:true, encoding:.utf8)
+    try! FileManager.default.setAttributes([.modificationDate:oldTime], ofItemAtPath:b.path)
+    check(read().tokens == 1720, "a same-size file replacement invalidates matching modification time")
+    try! usageEvent(60, 60).write(to:b, atomically:true, encoding:.utf8)
+    check(read().tokens == 1710, "correction can lower a total without pinning the cache")
+    try! FileManager.default.moveItem(at: a, to: home.appendingPathComponent("rotated"))
+    try! FileManager.default.removeItem(at: copied)
+    let missing = read()
+    check(missing.tokens == 1710 && missing.retainedSources == ["codex"] && missing.models.isEmpty,
+          "partial rotation restores only the missing rollout and indicates retained usage")
+    try! [usageEvent(60, 60), usageEvent(80, 20), usageEvent(81, -1)].joined(separator: "\n")
+        .write(to: b, atomically: true, encoding: .utf8)
+    check(read().tokens == 1730, "late counters replace instead of adding a previous daily total")
+    try! usageLines.joined(separator: "\n").write(to: a, atomically: true, encoding: .utf8)
+    check(read().tokens == 1730 && read().retainedSources.isEmpty, "a recovered rollout replaces its own fallback")
+    try! FileManager.default.moveItem(at: root, to: home.appendingPathComponent("other"))
+    check(read().tokens == 1730 && store.summarySync(for: usageDay, providers: []).isEmpty,
+          "rotated totals survive relaunch but disabled sources stay hidden")
+    let oldest = Calendar.current.date(byAdding: .day, value: -HistoryStore.retentionDays, to: start)!
+    let stale = HistoryStore.dayKey(oldest)
+    try! data.replacingOccurrences(of: usageDay, with: stale).write(to: store.archiveURL, atomically: true, encoding: .utf8)
+    check(read().isEmpty && !(try! String(contentsOf: store.archiveURL, encoding: .utf8)).contains(stale),
+          "local archive prunes expired days even after rotation")
+    try! data.write(to: store.archiveURL, atomically: true, encoding: .utf8)
+    try! FileManager.default.removeItem(at: store.archiveURL)
+    check(read().isEmpty, "explicitly cleared history cannot return from a missing rollout")
+    try! Data("not-json".utf8).write(to: store.archiveURL)
+    check(read().isEmpty, "a malformed archive cannot create usage")
+}
 
 let backupFile = usageHome.appendingPathComponent("state.json")
 try! #"{"a":1}"#.write(to: backupFile, atomically: true, encoding: .utf8)
@@ -239,6 +294,14 @@ check(small.size.width < large.size.width, "relative scale 1.20 and 1.50")
 for (amount, unit, expected) in [(2.0, "周期：本周", "本周 2%"), (0.5, "周期：本日", "本日 0.5%"), (2, "积分", "2 积分")] {
     check(HistoryWindowController.displayConsumption(amount, unit: unit) == expected, "history display " + expected)
 }
+check(HistoryWindowController.displayConsumption(0.00043, unit: "CNY").hasPrefix("<") &&
+      HistoryWindowController.displayConsumption(0.004, unit: "积分") == "<0.01 积分" &&
+      !HistoryWindowController.displayConsumption(0, unit: "CNY").hasPrefix("<"), "tiny charges remain distinct from zero")
+var walletAndWindow = UsageHistoryEntry(date:"2026-11-18",provider:"trae")
+walletAndWindow.dailyTotals = ["积分":4, "周期：本周":0]
+check(HistoryWindowController.consumptionLines(walletAndWindow) == ["4 积分"], "zero window does not hide wallet spend")
+walletAndWindow.dailyTotals = ["积分":4, "周期：本周":2]
+check(HistoryWindowController.consumptionLines(walletAndWindow) == ["4 积分","本周 2%"], "wallet spend precedes independent window")
 var mixedUsage = UsageHistoryEntry(date:"2026-11-18",provider:"codex")
 mixedUsage.dailyTotals = ["周期：本周":3, "个百分点":6]
 var multiWindowHistory = UsageHistoryEntry(date:"2026-11-24", provider:"opencode")
@@ -311,6 +374,17 @@ check(!views(settings.window!.contentView!).contains { $0.identifier?.rawValue =
 for page in ["menubar","general","services","access","alerts"] { settings.selectPageForDebug(page) }
 let settingsRoot = settings.window!.contentView!
 let descendants = views(settingsRoot)
+let reminder = NotificationService.reminderRequest(hour: 9)
+let reminderClock = reminder?.trigger as? UNCalendarNotificationTrigger
+check(reminderClock?.dateComponents.hour == 9 && reminderClock?.dateComponents.minute == 0 &&
+      reminderClock?.dateComponents.timeZone?.identifier == "Asia/Shanghai" && reminderClock?.repeats == true,
+      "Doubao daily reminder observes Beijing time without claiming")
+check(NotificationService.reminderRequest(hour: -1) == nil && NotificationService.reminderRequest(hour: 24) == nil &&
+      NotificationService.reminderRequest(hour: 0)?.identifier == NotificationService.reminderRequest(hour: 23)?.identifier,
+      "Doubao reminder rejects invalid hours and replaces the same schedule")
+check(descendants.contains { ($0 as? NSButton)?.title == "打开豆包" } &&
+      descendants.contains { ($0 as? NSPopUpButton)?.title == "不提醒" && ($0 as? NSPopUpButton)?.numberOfItems == 25 },
+      "Doubao has an explicit client action and no default reminder")
 let threshold = descendants.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "DeepSeek CNY阈值" }!
 for (input, expected) in [("abc",5.0), ("235000",5), ("",5), ("-1",5), ("0.5",0.5), ("0",0)] {
     threshold.stringValue = input
@@ -494,6 +568,10 @@ check(accountButtons.contains("保存账户") && !accountButtons.contains("完�
 do {
     let manager = AccountManagerWindowController(provider: "claude", service: service, onChanged: {})
     let view = manager.window!.contentView!
+    view.layoutSubtreeIfNeeded()
+    let accountHeading = views(view).compactMap { $0 as? NSTextField }.first { $0.stringValue == "Claude 账户" }
+    check(accountHeading.map { view.bounds.insetBy(dx: 0, dy: 8).contains($0.convert($0.bounds, to: view)) } == true &&
+          abs(view.frame.height - manager.window!.contentLayoutRect.height) < 1, "empty account title clears window chrome")
     check(descendants.compactMap { $0 as? NSButton }.contains { $0.accessibilityLabel() == "管理 Claude 账户" }, "Claude manager remains reachable without a saved account")
     check(labels(view).contains { $0.contains("Claude Code") } && !views(view).contains { $0 is NSSecureTextField }, "automatic Claude login explained before constructing manual form")
     check(views(view).contains { $0.accessibilityLabel() == "Claude 登录与接入" }, "account list retains access to login")
@@ -1204,7 +1282,7 @@ let aRoot = accountForm.window!.contentView!
 let fields = views(aRoot).compactMap { $0 as? NSTextField }
 func namedField(_ label:String) -> NSTextField { fields.first { $0.accessibilityLabel() == label }! }
 let accountSubmit = views(aRoot).compactMap { $0 as? NSButton }.first { $0.title == "保存账户" }!
-let emptyHelp = fields.first { $0.stringValue.contains("还没有账户") }
+let emptyHelp = fields.first { $0.stringValue.contains("尚未添加账户") }
 check(emptyHelp?.isHiddenOrHasHiddenAncestor == true,"open form hides obsolete empty state")
 namedField("账户名称").stringValue = "Fixture"
 let workspace = fields.first { $0.isEditable && $0.accessibilityLabel()?.contains("Workspace") == true }!
@@ -1460,17 +1538,36 @@ balanceOnly.balanceUnit = "额度"
 try! JSONEncoder().encode([dayZero,balanceOnly]).write(to:HistoryStore.shared.fileURL)
 let overallHistory = HistoryWindowController()
 let overallRoot = overallHistory.window!.contentView!
-check(labels(overallRoot).contains("0%") && labels(overallRoot).contains("仅有余额") && labels(overallRoot).contains("250 额度"), "zero and balance-only days are visible together")
+check(labels(overallRoot).contains("未见消耗") && labels(overallRoot).contains("仅余额") && labels(overallRoot).contains("250 额度"), "zero and balance-only days are visible together")
 overallRoot.layoutSubtreeIfNeeded()
 let ledgerRows = views(overallRoot).compactMap { $0 as? NSStackView }.filter{ $0.identifier?.rawValue == "ledger-row" }
 let ledgerHeader = views(overallRoot).compactMap { $0 as? NSStackView }.first { $0.identifier?.rawValue == "ledger-header" }!
 check(ledgerRows.count == 2 && ledgerRows.allSatisfy { row in
     zip(row.arrangedSubviews.dropFirst(), ledgerHeader.arrangedSubviews.dropFirst()).allSatisfy { a, b in
-        abs(a.convert(a.bounds,to:overallRoot).maxX - b.convert(b.bounds,to:overallRoot).maxX) < 1
+        let data = row.convert(a.alignmentRect(forFrame: a.frame), to: overallRoot)
+        let heading = ledgerHeader.convert(b.alignmentRect(forFrame: b.frame), to: overallRoot)
+        return abs(data.maxX - heading.maxX) <= 1 && abs(data.minX - heading.minX) <= 1
     }
 }, "daily usage and balances align with the ledger headers")
+check(ledgerRows.allSatisfy { $0.arrangedSubviews.count == 4 && $0.arrangedSubviews[1].accessibilityLabel()?.contains("近七日") == true },
+      "each service has its own seven-day visual history")
+let missingTokens = TokenDay(date: "12/27", count: nil, spent: true)
+check(missingTokens.quotaOnly && missingTokens.reading.contains("缺少本机 Token") &&
+      !TokenDay(date: "12/28", count: 1, spent: true).quotaOnly &&
+      !TokenDay(date: "12/24", count: nil, spent: false).quotaOnly, "quota spend without tokens is distinct from missing and counted days")
 let tokenCard = views(overallRoot).first { $0.identifier?.rawValue == "token-card" }!
-check(tokenCard.enclosingScrollView == nil && views(tokenCard).contains { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true } && labels(tokenCard).contains("其中缓存"), "local trend and counters live together outside the service scroll view")
+check(tokenCard.enclosingScrollView == nil && views(tokenCard).contains { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true } && labels(tokenCard).contains("Codex") && labels(tokenCard).contains("OpenCode") && !labels(tokenCard).contains("其他"), "local trend and counters live together outside the service scroll view")
+if let trend = views(tokenCard).first(where: { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true }) {
+    let location = trend.convert(NSPoint(x: trend.bounds.width * 4.5 / 7, y: 60), to: nil)
+    let event = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
+        windowNumber: overallHistory.window!.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+    trend.mouseDown(with: event)
+    let expected = Calendar.current.date(byAdding: .day, value: -2, to: Date())!
+    check(overallHistory.selectedDay == HistoryStore.dayKey(expected), "selecting a missing token day opens its quota details")
+    let today = views(overallRoot).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "回到今天" }!
+    _ = today.sendAction(today.action, to: today.target)
+    check(overallHistory.selectedDay == todayKey, "today restores the end of the token chart")
+}
 overallHistory.refreshForExternalSnapshot()
 check(!views(overallRoot).contains { ($0 as? NSButton)?.title.contains("零消耗服务") == true }, "refresh keeps zero rows inline")
 overallHistory.close()
@@ -1507,10 +1604,75 @@ func replayCodex(_ name: String, _ readings: [(Int, Int, Int)]) -> Double? {
     }
     return HistoryStore(configURL: url).latest(provider: "codex")?.dailyTotals?["周期：本周"]
 }
+check(replayCodex("codex-moved", [(0,48,300000),(5,12,390000),(10,21,390001)]) == 9,
+      "a moved weekly deadline rebases without charging the new starting amount")
+check(replayCodex("codex-delayed", [(0,48,300000),(5,12,390000),(6,48,300000),(10,21,390000)]) == 9,
+      "a late earlier weekly deadline cannot undo a rebase")
+do {
+    let store = HistoryStore(configURL: usageHome.appendingPathComponent("open-rolling/config.json"))
+    for (t,used,end) in [(0.0,10.0,300000.0),(5,13,390000)] {
+        var m = window("本周",100-used)
+        m["resetAt"] = start.addingTimeInterval(end).timeIntervalSince1970 * 1000
+        store.record(snapshot:snap([provider("opencode",[m])],t),now:start.addingTimeInterval(t))
+    }
+    check(store.latest(provider:"opencode")?.consumptionPercent == 3, "non-Codex moving expiry still counts positive use")
+}
+check(replayCodex("codex-shift", [(0,48,300000),(5,47,300001),(10,48,300000)]) == 0,
+      "one-second deadline rounding does not rebase a weekly meter")
+do {
+    let root = usageHome.appendingPathComponent("meter")
+    let logs = root.appendingPathComponent(".codex/sessions")
+    try! FileManager.default.createDirectory(at:logs,withIntermediateDirectories:true)
+    let reset = start.timeIntervalSince1970 + 604800
+    let json = #"{"timestamp":"\#(usageStamp)","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":1}},"rate_limits":{"limit_id":"codex","primary":{"window_minutes":10080,"used_percent":12,"resets_at":\#(reset)}}}}"#
+    try! json.write(to:logs.appendingPathComponent("meter.jsonl"),atomically:true,encoding:.utf8)
+    let first = LocalUsageStore(home:root).summarySync(for:usageDay,providers:["codex"]).firstWeekly
+    var entry = UsageHistoryEntry(date:usageDay, provider:"codex", usedPercent:21)
+    entry.updatedAt = ISO8601DateFormatter.flexible.string(from:start.addingTimeInterval(3600))
+    entry.windows = ["本周":48]
+    entry.windowEnds = ["本周":reset*1000+1000]
+    check(HistoryWindowController.weeklyLowerBound(entry,first:first) == 9, "matching primary weekly log supplies a lower bound")
+    entry.dailyTotals = ["周期：5 小时":2]
+    check(HistoryWindowController.weeklyLowerBound(entry,first:first) == nil, "a weekly floor cannot replace other periods")
+    entry.dailyTotals = ["周期：本周":10]
+    check(HistoryWindowController.weeklyLowerBound(entry,first:first) == nil, "local meter never sums over known spend")
+    entry.dailyTotals = nil
+    entry.windowEnds = ["本周":reset*1000+60000]
+    check(HistoryWindowController.weeklyLowerBound(entry,first:first) == nil, "different deadlines cannot be combined")
+}
 let jitter = (0...101).map { ($0, 18 + $0 % 2, 1000) }
 check(replayCodex("codex-jitter", jitter) == 1, "51 rebounds to 19 percent count once across restarts")
 check(replayCodex("codex-reset", [(0, 90, 10), (5, 95, 10), (11, 2, 1000), (12, 3, 1000)]) == 8, "confirmed reset counts five plus two plus one")
 check(replayCodex("codex-restart", [(0, 18, 1000), (1, 19, 1000), (1, 19, 1000), (2, 19, 1000)]) == 1, "restart with duplicate and unchanged samples")
+for id in ["codex", "claude", "opencode"] {
+    let store = HistoryStore(configURL: URL(fileURLWithPath: fixture).deletingLastPathComponent()
+        .appendingPathComponent("dated-" + id + "/config.json"))
+    func meter(_ used: Double, _ end: Double) -> [String: Any] {
+        var m = window("本周", 100 - used)
+        m["resetAt"] = start.addingTimeInterval(end).timeIntervalSince1970 * 1000
+        return m
+    }
+    func record(_ offset: Double, _ meters: [[String: Any]]) {
+        store.record(snapshot: snap([provider(id, meters)], offset), now: start.addingTimeInterval(offset))
+    }
+    record(-90, [meter(80, 10)])
+    record(-60, [meter(78, 10)])
+    record(0, [meter(80, 10)])
+    record(1, [meter(79, 10)])
+    record(2, [meter(80, 10)])
+    check(store.latest(provider: id)?.consumptionPercent == 0, id + " same-window rebound across midnight is not spend")
+    record(12, [meter(1, 5000)])
+    record(14, [meter(98, 10)])
+    let fresh = store.latest(provider: id)
+    check(fresh?.remainingPercent == 99 && fresh?.updatedAt == snap([], 12).updatedAt,
+          id + " expired reading cannot overwrite a fresh balance or sampling time")
+    record(15, [meter(98, 10), window("本月", 88)])
+    check(store.latest(provider: id)?.remainingPercent == 88, id + " mixed response accepts only current windows")
+    record(16, [meter(2, 5000)])
+    let last = store.latest(provider: id)
+    check(last?.consumptionPercent == 2 && last?.windowResets?["本周"] == 1,
+          id + " delayed readings and partial refreshes preserve the new baseline")
+}
 do {
     let log = HistoryStore(configURL: URL(fileURLWithPath: fixture).deletingLastPathComponent().appendingPathComponent("rollover/config.json"))
     func record(_ seconds: Double, _ short: Double, _ weekly: Double, _ balance: Double) {
@@ -1576,6 +1738,18 @@ do {
     sqlite.waitUntilExit()
     let result = LocalUsageStore(home: usageHome).summarySync(for: HistoryStore.dayKey(Date()), providers: ["opencode"])
     check(sqlite.terminationStatus == 0 && result.tokens == 114 && result.costUSD == 2 && result.cachedTokens == 20, "calendar accepts OpenCode message schema, skips malformed, future and user rows")
+    var combined = localUsage
+    combined.add(result)
+    check(combined.codexTokens == localUsage.tokens && combined.openCodeTokens == 114 &&
+          combined.tokens == localUsage.tokens + 114, "local source amounts reconcile without adding cached reads twice")
+    let moved = db.deletingLastPathComponent().appendingPathComponent("rotated.db")
+    try! FileManager.default.moveItem(at: db, to: moved)
+    let archived = LocalUsageStore(home: usageHome).summarySync(for: usageDay, providers: ["opencode"])
+    check(archived.tokens == 114 && archived.codexTokens == 0 && archived.costUSD == 2 &&
+          archived.retainedSources == ["opencode"], "missing OpenCode database uses its own retained daily totals")
+    try! FileManager.default.moveItem(at: moved, to: db)
+    let restored = LocalUsageStore(home: usageHome).summarySync(for: usageDay, providers: ["opencode"])
+    check(restored.tokens == 114 && restored.retainedSources.isEmpty, "restored OpenCode totals never stack on retained values")
     let expired = provider("claude", [], ["status": "error", "error": "登录已过期"])
     check(NotificationService.credentialMessage(for: expired) != nil, "expired login text triggers credential notice")
 }

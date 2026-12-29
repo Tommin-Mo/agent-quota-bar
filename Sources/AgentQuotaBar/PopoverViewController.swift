@@ -160,7 +160,7 @@ final class QuotaPopoverViewController: NSViewController {
         // 刷新状态放在 subtitle；不把空 spinner 留在 header 里，避免静止时出现灰点。
         let actions = ThemedSurfaceView()
         actions.wantsLayer = true
-        actions.layer?.cornerRadius = 18
+        actions.layer?.cornerRadius = 9
         actions.isNavigationSurface = true
         actions.surfaceColor = .clear
         actions.addSubview(headerActions)
@@ -567,7 +567,7 @@ final class QuotaPopoverViewController: NSViewController {
         let visible = rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.filter { !$0.isHidden }
         let grouped = Theme.design == .glass && !visible.isEmpty
         if grouped { rowsStack.wantsLayer = true }
-        rowsStack.layer?.cornerRadius = grouped ? 15 : 0
+        rowsStack.layer?.cornerRadius = grouped ? Theme.cardRadius : 0
         rowsStack.layer?.cornerCurve = .continuous
         rowsStack.layer?.masksToBounds = grouped
         rowsStack.layer?.backgroundColor = grouped ? Theme.surface.resolvedCGColor() : nil

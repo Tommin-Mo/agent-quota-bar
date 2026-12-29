@@ -23,8 +23,6 @@ final class ThemeChoicePicker: AppearanceSegments {
         guard isEnabled, let index = card(at: event), isEnabled(forSegment: index) else { return }
         window?.makeFirstResponder(self)
         pressed = index
-        QuotaMotion.sheen(self, at: convert(event.locationInWindow, from: nil),
-                          rect: cardFrame(index), color: Theme.isDark(effectiveAppearance) ? .white : .black)
         updatePreview()
         needsDisplay = true
     }
@@ -97,7 +95,7 @@ final class ThemeChoicePicker: AppearanceSegments {
                 color.setFill()
                 NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill()
             }
-            let corner: CGFloat = design == .glass ? 17 : (design == .original ? 6 : 12)
+            let corner: CGFloat = design == .glass ? 10 : (design == .original ? 6 : 8)
             let border = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
             paper.setFill()
             border.fill()
@@ -106,8 +104,7 @@ final class ThemeChoicePicker: AppearanceSegments {
             let x = rect.minX, y = rect.minY, w = rect.width
             let muted = ink.withAlphaComponent(0.18)
             if design == .ink {
-                paintSeal(in: NSRect(x: x+14, y: y+13, width: 16, height: 16))
-                fill(NSRect(x:x+37,y:y+19,width:w*0.28,height:4), ink)
+                fill(NSRect(x:x+14,y:y+19,width:w*0.36,height:4), ink)
                 QuotaLandscape.draw(in:NSRect(x:x,y:y+33,width:w,height:53), dark:dark, accent:accent, paper:paper)
             } else if design == .claude {
                 fill(NSRect(x:rect.midX,y:y+15,width:1,height:61),muted)
@@ -152,12 +149,4 @@ final class ThemeChoicePicker: AppearanceSegments {
         }
     }
 
-    private func paintSeal(in rect: NSRect) {
-        Theme.hex(0xAC4935).setFill()
-        NSBezierPath(roundedRect:rect,xRadius:3,yRadius:3).fill()
-        let title = "余" as NSString
-        let attributes: [NSAttributedString.Key: Any] = [.font:Theme.headingFont(for:.ink,size:rect.height*0.73,weight:.semibold),.foregroundColor:NSColor.white]
-        let size = title.size(withAttributes: attributes)
-        title.draw(at:NSPoint(x:rect.midX-size.width/2,y:rect.midY-size.height/2),withAttributes:attributes)
-    }
 }

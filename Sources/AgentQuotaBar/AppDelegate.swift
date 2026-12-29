@@ -45,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // Install the delegate before delivery of a notification that launched us.
+        if LaunchAgentInstaller.ownsBackgroundTasks { _ = NotificationService.shared }
         applyAppearance()
         QuotaStyle.apply(service.config)
         if let icon = NSImage(named: "AppIcon") {

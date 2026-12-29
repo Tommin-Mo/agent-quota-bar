@@ -2189,7 +2189,7 @@ function runCheckin(only, options = {}) {
 
 // ---------------------------------------------------------------- main
 
-// ---------------------------------------------------------------- 豆包签到 / 积分
+// ---------------------------------------------------------------- 豆包可用额度
 //
 // 豆包的「天天领额度」接口只需要登录 Cookie，不需要屏幕录制。
 // Cookie 由用户在配置页粘贴一次；请求参数按豆包电脑版网页补齐。
@@ -2287,7 +2287,7 @@ function collectDoubao(cfg = {}) {
     return provider('doubao', '豆包', 'ok', [creditMetric('可用额度', balance, '', '')], { balance, sampledAt: new Date().toISOString() });
   }
   const reasons = {
-    permission: cookie ? '屏幕录制权限未生效，请退出并重开 Agent 额度' : '未配置 Cookie；配置后可自动签到，也可允许屏幕录制读取可用额度',
+    permission: cookie ? '屏幕录制权限未生效，请退出并重开 Agent 额度' : '未配置 Cookie，可允许屏幕录制读取客户端可用额度',
     notVisible: '请展开豆包侧栏的可用额度',
     notRunning: '请打开豆包客户端',
   };

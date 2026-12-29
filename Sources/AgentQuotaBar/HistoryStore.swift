@@ -68,7 +68,7 @@ final class HistoryStore {
                 // old max() rule. Seed from the previous day's actual usage
                 // instead of copying that pinned value.
                 if provider.id == "codex", previous.windows?.count == 1,
-                   let reference = entry.referenceWindow,
+                   let reference = entry.referenceWindow, previous.windowEnds?[reference] == nil,
                    let priorUsed = previous.usedPercent {
                     var seeded = entry.windows ?? [:]
                     seeded[reference] = priorUsed
@@ -86,8 +86,20 @@ final class HistoryStore {
                 entry.remainingPercent = nil
                 entry.usedPercent = nil
             }
-            let currentWindows = Dictionary(provider.metrics.compactMap { metric -> (String, Double)? in
-                guard metric.kind == "percent", let used = metric.usedPercent ?? metric.remainingPercent.map({ 100 - $0 }) else { return nil }
+            // A delayed reply can be freshly timestamped but describe a closed window.
+            // Exclude it from both the ledger and the displayed remaining percentage.
+            let sampledMS = date.timeIntervalSince1970 * 1000
+            let percentMetrics = provider.metrics.filter { metric in
+                guard metric.kind == "percent" else { return false }
+                guard let end = metric.resetAt else { return true }
+                if provider.id == "codex", metric.label == "本周", let accepted = entry.windowEnds?[metric.label],
+                   end < accepted - 60_000 { return false }
+                return end > sampledMS
+            }
+            if percentMetrics.isEmpty, provider.metrics.contains(where: { $0.kind == "percent" }),
+               provider.creditMetric == nil, provider.balance == nil, provider.consumed == nil { continue }
+            let currentWindows = Dictionary(percentMetrics.compactMap { metric -> (String, Double)? in
+                guard let used = metric.usedPercent ?? metric.remainingPercent.map({ 100 - $0 }) else { return nil }
                 return (metric.label, used)
             }, uniquingKeysWith: max)
             var deltas: [(String, Double)] = []
@@ -131,7 +143,8 @@ final class HistoryStore {
             // reading so today's consumption is not permanently zero.
             if codex, entry.windows?.count == 1, previousDay?.windows?.count == 1,
                (entry.dailyTotals?.values.reduce(0, +) ?? 0) == 0,
-               let reference = entry.referenceWindow,
+               let reference = entry.referenceWindow, entry.windowEnds?[reference] == nil,
+               previousDay?.identity == provider.identity,
                let currentUsed = currentWindows[reference],
                let previousUsed = previousDay?.usedPercent,
                let pinned = entry.windows?[reference],
@@ -139,32 +152,41 @@ final class HistoryStore {
                currentUsed > previousUsed {
                 entry.windows?[reference] = previousUsed
             }
-            var baselines = codex ? entry.windows ?? [:] : currentWindows
-            var ends = codex ? entry.windowEnds ?? [:] : [:]
-            for metric in provider.metrics {
-                guard let end = metric.resetAt else { continue }
-                ends[metric.label] = end
+            // Earlier builds carried yesterday's high-water mark into a new
+            // weekly meter even when its deadline had moved well past the old
+            // one. Rebase on the last actual sample, never on zero.
+            if codex, hadSnapshot, sameAccount, entry.windows?.count == 1,
+               let prior = previousDay, prior.identity == entry.identity,
+               let oldEnd = prior.windowEnds?["本周"], let end = entry.windowEnds?["本周"],
+               end > oldEnd + 60_000, let used = entry.usedPercent,
+               let high = entry.windows?["本周"], high > used,
+               high == prior.windows?["本周"], entry.recordedDailyTotals["周期：本周"] == 0 {
+                entry.windows?["本周"] = used
+            }
+            // Keep dated baselines across partial replies. Undated non-Codex
+            // meters can reset without notice, so keep their existing delta rule.
+            var baselines = (entry.windows ?? [:]).filter { codex || entry.windowEnds?[$0.key] != nil }
+            var ends = entry.windowEnds ?? [:]
+            for metric in percentMetrics {
+                if !codex || metric.resetAt != nil { ends[metric.label] = metric.resetAt }
             }
             for (label, used) in currentWindows.sorted(by: { $0.key < $1.key }) {
                 if let previous = entry.windows?[label] {
                     let reset = entry.windowEnds?[label]
-                    if codex, let reset, let end = ends[label], end < reset, end <= date.timeIntervalSince1970 * 1000 {
-                        ends[label] = reset
-                        continue // Delayed reading from an already closed window.
-                    }
-                    let rolled = reset.map { end in
-                        guard let prior = FlexibleDateParser.date(from: entry.updatedAt ?? previousDay?.updatedAt) else { return false }
-                        return (codex || prior.timeIntervalSince1970 * 1000 < end) && end <= date.timeIntervalSince1970 * 1000 &&
-                            provider.metrics.contains { $0.label == label && ($0.resetAt ?? 0) > end }
-                    } ?? false
+                    let rolled = reset.map { $0 <= sampledMS && (ends[label] ?? 0) > $0 } ?? false
                     if rolled {
                         var resets = entry.windowResets ?? [:]
                         resets[label, default: 0] += 1
                         entry.windowResets = resets
                     }
-                    deltas.append(("周期：" + label, max(0, rolled ? used : used - previous)))
-                    // Within a Codex window, a lower reading cannot undo already counted use.
-                    baselines[label] = codex && !rolled ? max(previous, used) : used
+                    // A deadline can shift before expiry (e.g. a plan change).
+                    // Do not bill the new starting level or pin the old peak.
+                    // Tolerate rounding of server timestamps in either direction.
+                    let shift = (ends[label] ?? 0) - (reset ?? 0)
+                    let moved = codex && label == "本周" && reset != nil && shift > 60_000 && !rolled
+                    deltas.append(("周期：" + label, moved ? 0 : max(0, rolled ? used : used - previous)))
+                    let sameWindow = reset != nil && abs(shift) <= 60_000
+                    baselines[label] = !rolled && !moved && (codex || sameWindow) ? max(previous, used) : used
                 } else {
                     baselines[label] = used
                 }
@@ -186,7 +208,6 @@ final class HistoryStore {
             entry.windows = baselines
             entry.identity = provider.identity
             entry.costCurrency = provider.cost?.currency ?? entry.costCurrency
-            let percentMetrics = provider.metrics.filter { $0.kind == "percent" }
             let remainingValues = percentMetrics.compactMap(\.remainingPercent)
             if let remaining = remainingValues.min() {
                 entry.remainingPercent = remaining

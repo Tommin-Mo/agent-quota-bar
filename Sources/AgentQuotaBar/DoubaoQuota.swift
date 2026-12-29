@@ -13,6 +13,13 @@ enum DoubaoQuota {
         return Int(text[match].filter { $0.isASCII && $0.isNumber })
     }
 
+    @discardableResult
+    static func openClient() -> Bool {
+        let workspace = NSWorkspace.shared
+        if let app = workspace.urlForApplication(withBundleIdentifier: bundleID), workspace.open(app) { return true }
+        return workspace.open(URL(string: "https://www.doubao.com/work")!)
+    }
+
     static func openPermissions() {
         if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {

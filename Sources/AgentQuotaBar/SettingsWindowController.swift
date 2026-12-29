@@ -21,32 +21,6 @@ private var appVersionText: String {
     return "v\(short) · build \(build)"
 }
 
-/// 玻璃面板：NSVisualEffectView + 高光边，接近 Liquid Glass 的层次。
-func makeGlassPanel(cornerRadius: CGFloat, material: NSVisualEffectView.Material = .hudWindow) -> NSVisualEffectView {
-    let view = NSVisualEffectView()
-    view.material = material
-    view.blendingMode = .withinWindow
-    view.state = .active
-    view.wantsLayer = true
-    view.layer?.cornerRadius = cornerRadius
-    view.layer?.cornerCurve = .continuous
-    view.layer?.masksToBounds = true
-    view.layer?.borderWidth = 1
-    view.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-
-    let highlight = CAGradientLayer()
-    highlight.colors = [
-        NSColor.white.withAlphaComponent(0.12).cgColor,
-        NSColor.white.withAlphaComponent(0.0).cgColor,
-    ]
-    highlight.startPoint = CGPoint(x: 0.5, y: 1)
-    highlight.endPoint = CGPoint(x: 0.5, y: 0.45)
-    highlight.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
-    highlight.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-    view.layer?.insertSublayer(highlight, at: 0)
-    return view
-}
-
 /// Keep native tracking, keyboard navigation and VoiceOver. The tint is
 /// presentation only, with no hosted view hierarchy or second input target.
 final class AccentSwitch: NSSwitch {
@@ -430,7 +404,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let toolbar = ThemedSurfaceView()
         toolbar.wantsLayer = true
         toolbar.isNavigationSurface = true
-        toolbar.layer?.cornerRadius = Theme.design == .glass ? 16 : 0
+        toolbar.layer?.cornerRadius = Theme.design == .glass ? 10 : 0
         toolbar.surfaceColor = Theme.design == .glass ? Theme.sidebar : .clear
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(toolbar)
@@ -441,12 +415,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         saveBar.surfaceColor = .clear
         saveBar.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(saveBar)
-
-        let saveBarLine = ThemedSurfaceView()
-        saveBarLine.wantsLayer = true
-        saveBarLine.surfaceColor = NSColor.separatorColor.withAlphaComponent(0.35)
-        saveBarLine.translatesAutoresizingMaskIntoConstraints = false
-        saveBar.addSubview(saveBarLine)
 
         let document = NSView()
         document.identifier = NSUserInterfaceItemIdentifier("settings-content")
@@ -461,12 +429,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             saveBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             saveBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             saveBar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            saveBar.heightAnchor.constraint(equalToConstant: 38),
-
-            saveBarLine.topAnchor.constraint(equalTo: saveBar.topAnchor),
-            saveBarLine.leadingAnchor.constraint(equalTo: saveBar.leadingAnchor),
-            saveBarLine.trailingAnchor.constraint(equalTo: saveBar.trailingAnchor),
-            saveBarLine.heightAnchor.constraint(equalToConstant: 1),
+            saveBar.heightAnchor.constraint(equalToConstant: 30),
 
             document.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
             document.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -537,8 +500,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         hintLabel.font = .systemFont(ofSize: 12)
         hintLabel.textColor = Theme.secondary
         hintLabel.setAccessibilityLabel("保存状态")
-        hintLabel.toolTip = "设置会即时保存；不需要手动点保存"
-        hintLabel.stringValue = "更改会自动保存"
+        hintLabel.stringValue = ""
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -688,7 +650,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         proxyGroup.spacing = 4
 
         return settingSection("刷新与网络", symbol: "network", rows: [
-            controlRow("刷新频率", refreshPopup, caption: "额度面板与菜单栏共用刷新周期。"),
+            controlRow("刷新频率", refreshPopup, caption: nil),
             separator(), controlRow("网络代理", proxyGroup, caption: nil)
         ])
     }
@@ -746,12 +708,63 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         checkinStatusRow.alignment = .centerY
 
         return settingSection("自动签到", symbol: "calendar.badge.clock", rows: [
-            controlRow("每日签到", checkinSwitch, caption: nil),
+            controlRow("Trae 与 WorkBuddy", checkinSwitch, caption: nil),
             separator(),
             controlRow("签到时间", checkinHourPopup, caption: nil),
             separator(),
             controlRow("签到状态", checkinStatusRow, caption: nil),
         ])
+    }
+
+    private func makeDoubaoSection() -> NSView {
+        let open = styleActionButton(ThemeButton(title: "打开豆包", target: self, action: #selector(openDoubao)))
+        let popup = SettingsPopUpButton(frame: .zero, pullsDown: false)
+        popup.addItem(withTitle: "不提醒")
+        for hour in 0...23 { popup.addItem(withTitle: String(format: "每天 %02d:00", hour)) }
+        popup.setAccessibilityLabel("豆包工作签到提醒（北京时间）")
+        popup.target = self
+        popup.action = #selector(changeDoubaoReminder(_:))
+        setWidth(SettingsLayout.actionWidth, for: popup)
+        loadDoubaoReminder(popup)
+        return settingSection("豆包工作", symbol: "calendar", rows: [
+            controlRow("每日签到", open, caption: "在官方客户端领取，签到结果以活动页为准。"),
+            separator(),
+            controlRow("签到提醒（北京时间）", popup, caption: nil)
+        ])
+    }
+
+    @objc private func openDoubao() {
+        if !DoubaoQuota.openClient() {
+            hintLabel.stringValue = "无法打开豆包，请检查客户端是否已安装"
+            hintLabel.textColor = Theme.danger
+        }
+    }
+
+    private func loadDoubaoReminder(_ popup: NSPopUpButton) {
+        guard LaunchAgentInstaller.ownsBackgroundTasks else { popup.isEnabled = false; return }
+        popup.isEnabled = false
+        NotificationService.shared.readDoubaoReminder { [weak popup] hour in
+            popup?.selectItem(at: hour.map { $0 + 1 } ?? 0)
+            popup?.isEnabled = true
+        }
+    }
+
+    @objc private func changeDoubaoReminder(_ popup: NSPopUpButton) {
+        guard LaunchAgentInstaller.ownsBackgroundTasks, popup.indexOfSelectedItem >= 0 else { return }
+        let index = popup.indexOfSelectedItem
+        popup.isEnabled = false
+        NotificationService.shared.setDoubaoReminder(hour: index == 0 ? nil : index - 1) { [weak self, weak popup] success in
+            guard let self, let popup else { return }
+            if success {
+                popup.isEnabled = true
+                self.hintLabel.stringValue = index == 0 ? "已关闭豆包签到提醒" : "已设置每日提醒"
+                self.hintLabel.textColor = Theme.secondary
+            } else {
+                self.loadDoubaoReminder(popup)
+                self.hintLabel.stringValue = "提醒未设置，请在系统设置中允许通知"
+                self.hintLabel.textColor = Theme.danger
+            }
+        }
     }
 
     private func populateMenuBarModePopup() {
@@ -840,7 +853,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         fixedChoiceRow = fixed
         fixed.isHidden = modePicker.selectedSegment != 1
         let mode = settingSection("菜单栏图标", symbol: "menubar.rectangle", rows: [
-            controlRow("显示方式", modePicker, caption: "自动跟随最近使用；固定始终显示指定服务；额度优先显示当前最紧张的服务。"), fixed, separator(),
+            controlRow("显示方式", modePicker, caption: nil), fixed, separator(),
             controlRow("图标大小", scaleRow, caption: nil)
         ])
         return [mode]
@@ -1077,7 +1090,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let delivery = settingSection("通知方式", symbol: "bell", rows: [
             controlRow("低额度通知", notifyControl, caption: nil),
             separator(),
-            controlRow("通知权限", permissionRow, caption: "共享屏幕或开启专注模式时，横幅可能只送达通知中心。")
+            controlRow("通知权限", permissionRow, caption: nil)
         ])
         let notifyRows: [NSView] = [
             controlRow("Trae 积分", thresholdField("trae", fallback: 200), caption: nil),
@@ -1090,7 +1103,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
         refreshNotificationStatus()
         return composePage([delivery,
-            settingSection("订阅剩余额度", symbol: "percent", description: "降至警戒值时提醒。危险值至少比警戒值低 1 个百分点。", rows: thresholdRows()),
+            settingSection("订阅剩余额度", symbol: "percent", description: "降至警戒值时提醒，危险值需更低。", rows: thresholdRows()),
             settingSection("积分与余额提醒", symbol: "slider.horizontal.3", rows: notifyRows)])
     }
 
@@ -1397,7 +1410,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             separator(),
             controlRow("配置文件", path, caption: nil),
             separator(),
-            controlRow("自动备份", backupControl, caption: "每次写入前原子替换；备份保留最近 20 份。"),
+            controlRow("自动备份", backupControl, caption: "保留最近 20 份"),
             separator(),
             controlRow("端点连通性", endpointControl, caption: nil),
             separator(),
@@ -1768,7 +1781,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         case 0: sections = [appearancePanel()] + makeMenuBarPage() + [makePaletteSection()]
         case 1: sections = [makeAlertsPage()]
         case 2: sections = [makeServicesPage()]
-        case 3: sections = [makeLoginSection(), makeCheckinSection()]
+        case 3: sections = [makeCheckinSection(), makeDoubaoSection(), makeLoginSection()]
         default: sections = [makeGeneralPage(), makeAboutPage()]
         }
         let page = composePage(sections)
@@ -1954,7 +1967,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func updateCheckinStatus() {
         guard pageViews[3] != nil else { return }
-        let nextCheckinText = "\(checkin.statusText) · \(checkin.detailText)"
+        let nextCheckinText = checkin.statusText
         if checkinStatusLabel.stringValue != nextCheckinText {
             checkinStatusLabel.stringValue = nextCheckinText
             QuotaMotion.settle(checkinStatusLabel)
@@ -2257,7 +2270,7 @@ final class AccountManagerWindowController: NSWindowController {
             contentStack.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
             contentStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
             contentStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
-            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -64),
+
         ])
 
         let add = ThemeButton(title: "添加账户", target: self, action: #selector(addTapped))
@@ -2308,7 +2321,7 @@ final class AccountManagerWindowController: NSWindowController {
         formContainer.wantsLayer = true
         formContainer.surfaceColor = Theme.surface
         formContainer.surfaceBorderColor = Theme.separator
-        formContainer.surfaceBorderWidth = 1
+        formContainer.surfaceBorderWidth = 0
         formContainer.layer?.cornerRadius = Theme.cardRadius
         formContainer.layer?.cornerCurve = .continuous
         formContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -2327,7 +2340,7 @@ final class AccountManagerWindowController: NSWindowController {
             formStack.trailingAnchor.constraint(equalTo: formContainer.trailingAnchor, constant: -14),
         ])
 
-        loginHint.stringValue = "验证通过后保存在本机配置文件中。"
+        loginHint.stringValue = "验证通过后，凭据保存在本机。"
         formStack.addArrangedSubview(loginHint)
 
         FormStyle.apply(to: labelField)
@@ -2440,12 +2453,12 @@ final class AccountManagerWindowController: NSWindowController {
         guard !accounts.isEmpty else {
             let live = service.snapshot?.providers.first { $0.id == provider }
             let connected = live?.isUsable == true && live?.cached != true
-            let title = connected ? "正在使用本机登录状态" : "还没有账户"
+            let title = connected ? "正在使用本机登录状态" : "尚未添加账户"
             let detail: String
             switch provider {
-            case "claude": detail = "可使用本机 Claude Code 登录状态，也可添加手动账户。"
-            case "codex": detail = "可使用本机 Codex 登录状态，或添加独立的登录文件。"
-            case "deepseek": detail = "添加账户后即可查看余额和用量。"
+            case "claude": detail = "登录 Claude Code 或在这里添加账户。"
+            case "codex": detail = "登录 Codex 或导入登录文件。"
+            case "deepseek": detail = "添加账户后可查看余额和用量。"
             default: detail = "添加后可在服务列表切换账户。"
             }
             let info = NSStackView(views: [label(title, size: 16, weight: .semibold), label(detail, size: 12, color: Theme.secondary)])
@@ -2621,13 +2634,14 @@ final class AccountManagerWindowController: NSWindowController {
     private func resizeSheet(expanded: Bool) {
         guard let window else { return }
         let available = window.screen?.visibleFrame.height ?? 720
-        let height = min(available, max(208, contentStack.fittingSize.height + (expanded ? 94 : 148)))
+        let contentHeight = contentStack.fittingSize.height + (expanded ? 86 : 126)
+        let target = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 600, height: contentHeight))
+        let height = min(available, target.height)
         var frame = window.frame
         let delta = height - frame.height
         frame.size.height = height
         frame.origin.y -= delta
         window.setFrame(frame, display: true, animate: window.isVisible && !QuotaMotion.reducesMotion)
-        container.setFrameSize(NSSize(width: 600, height: height))
         contentStack.layoutSubtreeIfNeeded()
     }
 
@@ -2839,10 +2853,6 @@ func makePaperPanel(cornerRadius: CGFloat) -> NSView {
     view.surfaceBorderWidth = 1
     view.layer?.cornerRadius = cornerRadius
     view.layer?.cornerCurve = .continuous
-    view.layer?.shadowColor = NSColor.black.cgColor
-    view.layer?.shadowOpacity = 0.05
-    view.layer?.shadowRadius = 12
-    view.layer?.shadowOffset = CGSize(width: 0, height: -2)
     return view
 }
 

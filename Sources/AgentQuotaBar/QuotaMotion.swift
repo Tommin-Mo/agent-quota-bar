@@ -188,29 +188,6 @@ enum QuotaMotion {
         transient(mark, on: parent, tracks: [stretch], duration: invalid ? 0.4 : standard)
     }
 
-    // A local highlight follows the press. No pointer polling or idle shimmer.
-    static func sheen(_ view: NSView, at point: NSPoint, rect: NSRect? = nil, color: NSColor = Theme.accent) {
-        let key = "aqb.sheen"
-        view.layer?.sublayers?.first { $0.name == key }?.removeFromSuperlayer()
-        let area = (rect ?? view.bounds).insetBy(dx: 1, dy: 1)
-        guard !area.isEmpty, let parent = target(view, key: key) else { return }
-        let light = CAGradientLayer()
-        light.name = key
-        light.frame = area
-        light.zPosition = 1
-        light.cornerRadius = FormStyle.radius
-        light.type = .radial
-        light.colors = [color.withAlphaComponent(0.19).resolvedCGColor(), color.withAlphaComponent(0).resolvedCGColor()]
-        let x = (point.x - area.minX) / area.width
-        light.startPoint = CGPoint(x: x, y: (point.y - area.minY) / area.height)
-        light.endPoint = CGPoint(x: x + 0.6, y: light.startPoint.y + 1)
-        let spread = CABasicAnimation(keyPath: "endPoint")
-        spread.fromValue = CGPoint(x: x + 0.08, y: light.startPoint.y + 0.15)
-        spread.toValue = light.endPoint
-        spread.timingFunction = enterEase
-        transient(light, on: parent, tracks: [spread], duration: layout)
-    }
-
     static func segment(_ view: NSSegmentedControl, from previous: Int) {
         let key = "aqb.segment"
         let old = view.layer?.sublayers?.first { $0.name == key }

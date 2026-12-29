@@ -495,7 +495,9 @@ final class QuotaTile: NSButton {
         let extra = overflowHeight
         let center = mid-extra/2
         mark(x,design == .claude ? 30 : center,limit:design == .claude ? bounds.width-6 : design == .ink ? 173 : 149)
-        switch design {
+        // A single meter reads across the row. Reserve the ring for comparisons.
+        let layout: DesignTheme = design == .glass && windows.count == 1 ? .original : design
+        switch layout {
         case .original:
             if windows.count == 1 {
                 let m = windows[0]
@@ -531,7 +533,7 @@ final class QuotaTile: NSButton {
             }
         case .glass:
             let m = windows[0]
-            let timedRing = windows.count > 1 && resets[0] != nil
+            let timedRing = resets[0] != nil
             let point = NSPoint(x:197,y:center-(timedRing ? 9 : 0))
             for f in [CGFloat(1), fraction(m)] {
                 if f == 0 { continue }
@@ -544,11 +546,7 @@ final class QuotaTile: NSButton {
             }
             line(amount(m),point.x-31,point.y-6,62,15,tone(m),.semibold,.center)
             line(m.label,point.x-25,point.y+10,50,10.5,Theme.secondary,.regular,.center)
-            if windows.count == 1 {
-                countdown(0,centerX:297,y:center)
-            } else {
-                countdown(0,centerX:point.x,y:point.y+42)
-            }
+            countdown(0,centerX:point.x,y:point.y+42)
             let pitch: CGFloat = resets.dropFirst().prefix(2).contains { $0 != nil } ? 40 : 26
             for (i,n) in windows.dropFirst().prefix(2).enumerated() {
                 let y = center + (windows.count == 2 ? 0 : (CGFloat(i)-0.5)*pitch) - (resets[i+1] == nil ? 0 : 8)
@@ -730,7 +728,7 @@ final class QuotaOverview: NSView {
                     else if clay {
                         let periods = rows[index..<last].map { $0.windows.count }.max() ?? 1
                         base = 148 + CGFloat(periods-1)*24
-                    } else { base = (glass ? 92 : 80) + CGFloat(extras)*24 }
+                    } else { base = (glass && rows[index].windows.count > 1 ? 92 : 80) + CGFloat(extras)*24 }
                 } else { base = clay ? 92 : ink ? 53 : glass ? 50 : 52 }
                 let w: CGFloat = last-index == 2 ? 190 : 380-inset*2
                 for i in index..<last {
@@ -754,7 +752,7 @@ final class QuotaOverview: NSView {
         for rect in groups {
             let group = ThemedSurfaceView(frame:rect)
             group.wantsLayer = true
-            group.layer?.cornerRadius = 17
+            group.layer?.cornerRadius = 10
             group.surfaceColor = Theme.surface
             groupViews.append(group)
             addSubview(group)
@@ -764,16 +762,8 @@ final class QuotaOverview: NSView {
         }
         for rect in rules { decorate(rect) { paint($0,Theme.separator) } }
         decorate(NSRect(x:0,y:0,width:380,height:62)) { rect in
-            if glass {
-                NSGradient(starting:Theme.accent.withAlphaComponent(0), ending:Theme.accent.withAlphaComponent(0.12))?
-                    .draw(in:rect,angle:0)
-            }
             line(ink ? "额度账簿" : "额度概览",20,32,148,ink || clay ? 21 : 18,Theme.text,.bold,
                  font:Theme.headingFont(size:ink || clay ? 21 : 18,weight:.bold))
-            if ink {
-                paint(NSRect(x:114,y:22,width:20,height:20),Theme.hex(0xB3422F),4)
-                line("余",114,32,20,14,.white,.medium,.center,font:Theme.headingFont(size:14,weight:.medium))
-            }
         }
         if ink {
             decorate(NSRect(x:0,y:total-75,width:380,height:75)) { [dark] rect in
@@ -806,7 +796,7 @@ final class QuotaOverview: NSView {
         let tools = ThemedSurfaceView(frame:NSRect(x:226,y:11,width:140,height:40))
         if glass {
             tools.wantsLayer = true
-            tools.layer?.cornerRadius = 20
+            tools.layer?.cornerRadius = 9
             tools.isNavigationSurface = true
             tools.surfaceColor = Theme.surface
             addSubview(tools)

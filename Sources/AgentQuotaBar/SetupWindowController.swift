@@ -134,14 +134,14 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         case "workbuddy": return "积分余额 · 自动读取"
         case "opencode": return "Go 订阅用量，或 Zen 预付余额"
         case "codex": return "自动读取本机 Codex 登录态"
-        case "trae": return "自动读取并解密本机 Trae 登录态"
+        case "trae": return "使用本机 Trae 登录状态"
         case "doubao": return "订阅可用额度"
         default: return ""
         }
     }
 
     private func actionPanel() -> NSView {
-        let card = makePaperPanel(cornerRadius: 14)
+        let card = makePaperPanel(cornerRadius: Theme.cardRadius)
         let panel = NSStackView()
         panel.orientation = .vertical
         panel.alignment = .centerX
@@ -158,6 +158,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         let desc = wrappingLabel(actionDescription(), size: 11.5, color: Theme.secondary, width: 450)
         actionText = desc
         desc.alignment = .center
+        desc.isHidden = desc.stringValue.isEmpty
         panel.addArrangedSubview(desc)
 
         let primary = ThemeButton(title: primaryActionTitle(), target: self, action: #selector(primaryAction))
@@ -169,7 +170,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
 
         let browser = ThemeButton(title: "用浏览器打开", target: self, action: #selector(openPage))
         browserButton = browser
-        browser.isHidden = providerID == "deepseek" || (providerID == "opencode" && !startZen)
+        browser.isHidden = providerID != "opencode" || !startZen
         browser.bezelStyle = .inline
         browser.isBordered = false
         browser.contentTintColor = Theme.accent
@@ -196,7 +197,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         case "claude":
             rows.append(fieldGroup(title: "Access Token（可选）", key: "providers.claude.token",
                                    placeholder: "默认自动读取本机 Claude Code 登录态", secure: true))
-            rows.append(wrappingLabel("优先读取 macOS 钥匙串中的 Claude Code 凭据；没有时读取 ~/.claude/.credentials.json。也可在这里手动粘贴 OAuth access token。", size: 10.5, color: Theme.tertiary, width: 450))
+            fields["providers.claude.token"]?.toolTip = "优先使用钥匙串中的 Claude Code 凭据，其次读取本机登录文件。"
         case "deepseek":
             rows.append(fieldGroup(title: "API Key", key: "providers.deepseek.apiKey",
                                    placeholder: "sk-...", secure: true))
@@ -369,7 +370,7 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
         box.surfaceColor = Theme.surface
         box.surfaceBorderColor = NSColor.separatorColor.withAlphaComponent(0.12)
         box.surfaceBorderWidth = 1
-        box.layer?.cornerRadius = 12
+        box.layer?.cornerRadius = Theme.cardRadius
         box.layer?.cornerCurve = .continuous
         box.translatesAutoresizingMaskIntoConstraints = false
 
@@ -553,15 +554,15 @@ final class SetupWindowController: NSWindowController, NSWindowDelegate {
     private func actionDescription() -> String {
         switch providerID {
         case "claude":
-            return "自动读取本机 Claude Code 登录态；也可以手动粘贴 OAuth Access Token。"
+            return "未检测到本机登录时，可在下方填写 OAuth Access Token。"
         case "deepseek":
-            return "在 DeepSeek 开放平台创建一个 API key，粘贴到下方即可查询余额。"
+            return "在 DeepSeek 开放平台创建 API Key 后粘贴到下方。"
         case "workbuddy":
             return "在 WorkBuddy 中获取 access token 后粘贴到下方。"
         case "opencode":
             return startZen
-                ? "Zen 余额：点「登录并自动获取」→ 登录 opencode.ai，自动抓取 __Host-console_session 和 workspaceId。"
-                : "Go 订阅：在 opencode.ai 创建 API Key 填到下方；也可以切到 Zen 余额用网页登录自动抓取。"
+                ? "登录 opencode.ai 后自动读取工作区和登录状态。"
+                : "在 opencode.ai 创建 Go API Key 后粘贴到下方。"
         default:
             return ""
         }

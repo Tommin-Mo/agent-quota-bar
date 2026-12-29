@@ -27,8 +27,8 @@ struct Entry: TimelineEntry {
 struct Snapshot: Decodable {
     let providers: [Provider]
     static let preview = Snapshot(providers: [
-        Provider(id: "codex", name: "Codex", value: "本周剩 37%", sampledAt: "", cached: false),
-        Provider(id: "opencode", name: "OpenCode", value: "5 小时剩 86%", sampledAt: "", cached: false),
+        Provider(id: "codex", name: "Codex", value: "—", sampledAt: "", cached: false),
+        Provider(id: "opencode", name: "OpenCode", value: "—", sampledAt: "", cached: false),
     ])
 
     struct Provider: Decodable {
@@ -60,7 +60,7 @@ struct AgentQuotaWidgetView: View {
                 .foregroundStyle(colorScheme == .dark ? Color(red: 134/255, green: 198/255, blue: 189/255) : Color(red: 11/255, green: 107/255, blue: 94/255))
             Divider()
             if entry.snapshot.providers.isEmpty {
-                Text("等待额度数据").font(.caption).foregroundStyle(.secondary)
+                Text("打开 Agent 额度以刷新").font(.caption).foregroundStyle(.secondary)
             }
             ForEach(entry.snapshot.providers, id: \.id) { provider in
                 HStack(alignment: .firstTextBaseline, spacing: 4) {

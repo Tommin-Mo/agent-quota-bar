@@ -272,13 +272,6 @@ class ThemeButton: NSButton {
     // Custom bezels fill our bounds, without the system button's shadow margins.
     override var alignmentRectInsets: NSEdgeInsets { isBordered ? NSEdgeInsets() : super.alignmentRectInsets }
 
-    override func mouseDown(with event: NSEvent) {
-        if isEnabled {
-            QuotaMotion.sheen(self, at: convert(event.locationInWindow, from: nil), color: isBordered ? .white : Theme.accent)
-        }
-        super.mouseDown(with: event)
-    }
-
     var primaryAction = false
     override func draw(_ dirtyRect: NSRect) {
         guard isBordered else { super.draw(dirtyRect); return }
@@ -301,11 +294,6 @@ class ThemeButton: NSButton {
 
 final class SettingsPopUpButton: NSPopUpButton {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
-
-    override func mouseDown(with event: NSEvent) {
-        if isEnabled { QuotaMotion.sheen(self, at: convert(event.locationInWindow, from: nil)) }
-        super.mouseDown(with: event)
-    }
 
     override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
         QuotaMotion.accent(self)
@@ -483,10 +471,10 @@ enum FormStyle {
     static let height: CGFloat = 30
     static var radius: CGFloat {
         switch Theme.design {
-        case .original: return 8
+        case .original: return 6
         case .ink: return 5
-        case .glass: return 14
-        case .claude: return 9
+        case .glass: return 8
+        case .claude: return 7
         }
     }
 

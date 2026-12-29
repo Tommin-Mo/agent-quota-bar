@@ -28,7 +28,7 @@ macOS 菜单栏小工具：**Claude / Codex / OpenCode / WorkBuddy / Trae / Deep
 
 - 每个百分比窗口都有进度条（包括只有一条额度的 Codex）；余额/积分行不画进度条。
 - 重置时间：24 小时内精确到分钟（`3 小时 50 分钟后重置`），超过 24 小时只显示到小时（`3 天 5 小时后重置`），避免过长。
-- Trae / WorkBuddy 的签到状态直接放在各自行里：已签显示「✓ 今日已签」，未签显示「签到」入口。豆包只监控额度，不参与签到。
+- Trae / WorkBuddy 的签到状态直接放在各自行里：已签显示「✓ 今日已签」，未签显示「签到」入口。豆包在「设置 → 自动化」提供独立的签到提醒和官方客户端入口。
 - **历史不跟随隐藏开关**：在面板里隐藏 Codex 只影响菜单栏/面板，历史窗口仍保留 Codex 的历史用量，避免数据看起来“消失”。
 - 百分比服务按窗口显示 `5 小时消耗 1%`、`本周消耗 9%`、`本月消耗 70%`，不把不同窗口相加。
 - Trae / WorkBuddy 显示累计消费基线差：`今日 -100`；DeepSeek 按余额下降累计 `今日 -¥0.42`，没有变化就隐藏，不显示 `—` 或 `≈`。
@@ -50,7 +50,7 @@ macOS 菜单栏小工具：**Claude / Codex / OpenCode / WorkBuddy / Trae / Deep
 
 豆包分为「可用额度」和活动页的「累计获得额度」，App 现在走订阅额度接口的 `quota_balance/detail`，显示真正的**可用额度**（套餐 + 赠送），不再拿累计获得值冒充余额。设置 → 服务与账户 → 豆包 → 配置，粘贴 `doubao.com` 的 Cookie 后即可查询可用额度；Cookie 保存在本机 0600 配置中，不写日志。
 
-**豆包签到已从产品中移除。** App 不再请求签到接口，也不会根据 Cookie 名称猜测账号类型；未配置 Cookie 时仍可用客户端侧栏 OCR 读取可用额度作为兜底。
+**豆包工作签到**在官方客户端领取。可在「设置 → 自动化 → 豆包工作」选择北京时间的每日提醒，默认关闭。提醒由 macOS 调度，点击会打开豆包，未安装时前往官网下载页。提醒不会请求签到接口，也不会把打开客户端或余额变化当作签到成功。未配置 Cookie 时仍可用客户端侧栏 OCR 读取可用额度。详见[官方活动规则](https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/incentive-campaign-rules/f7f2c423-c770-44e7-9be4-bd67a28f074e.html)。
 
 ### 豆包 Cookie
 
@@ -209,7 +209,10 @@ OpenCode 的 Zen 余额同理：内置浏览器登录后自动抓 `__Host-consol
 ### 历史
 
 - App 每次成功拿到数据后（含单家定向刷新）会写 `~/.config/agent-quota/history.json`（600）：每个 provider 每天一条，保留最近 **35 天**，字段包括 `date / provider / usedPercent / remainingPercent / balance / consumed / cost / tokens / status / account / plan / updatedAt`；历史日历按当日消耗比例分档（0、大于 0 至不足 10%、10% 至不足 30%、30% 及以上）。订阅使用当日有消耗的最短周期，积分和余额使用当天首次有效余额作分母。整体取可计算服务的等权平均，确认的零消耗也计入。无法换算的服务保留原始明细，OpenCode 成本行直接读本地库。
-- 日期详情会读取本机 Codex session 和 OpenCode 数据库，显示当天的 Token / 成本摘要；本地没有记录时不占位。
+- 日期详情按服务展示近七日消耗趋势。每行按该服务自己的最高消耗比例缩放，不能跨行比较柱高。只有余额的服务保留余额。
+- 底部七日图仅统计本机 Codex 会话日志和 OpenCode 数据库。点选日期查看来源，点信息按钮查看输入、缓存、输出与可用的费用明细。实柱表示有 Token 记录，空心圆表示有额度消耗但缺少本机 Token，短横线表示两者都未观察到。缺少记录不能推断当天没有使用。
+- 本机日历完成扫描后将最近 35 天的按日统计保存在配置目录里的 `local-usage.json`（0600）。Codex 按会话标识摘要去重，OpenCode 按日替换。仅保留统计数值、来源与文件版本摘要、读取截止字节和模型事件的位置，不写提示词、模型名或账号凭据。再次打开日历时复用未变化的文件，变化过的文件重新扫描。来源消失时沿用已保存汇总，来源重新可读时以实际记录为准。切换时区会按新时区重建。若要清除留存，退出应用后移走此文件，下一次只根据仍在的原始数据重建。
+- 如果 Codex 只有本周一个窗口，且本机日志与额度快照的重置时间匹配，日历会用首次观测至快照之间的周用量增量核对原值。更高的观测下限以「≥」标明，不与快照累加、不改写历史、不从 Token 反推额度。
 - `last-snapshot.json` 是离线缓存，不是历史；`usage.json` 只保留当天消费。
 - CLI 兜底：App 没运行时，可用 `scripts/quota history --record` 把当天成本写到独立的 `history/YYYY-MM-DD.json`（与 `history.json` 不共用目录），再用 `scripts/quota history` 一并查看。
 
@@ -366,7 +369,7 @@ ln -s "$PWD/scripts/agent-quota.swiftbar.js" \
 
 ## 每日签到
 
-Trae、WorkBuddy 每天自动签到，默认 09:00。面板右上角有一个**一键签到**按钮，同时签 Trae、WorkBuddy；完成后按钮自动隐藏。菜单栏右键的「一键签到 Trae / WorkBuddy」也会在完成后隐藏。豆包只监控可用额度。
+Trae、WorkBuddy 每天自动签到，默认 09:00。面板右上角有一个**一键签到**按钮，同时签 Trae、WorkBuddy；完成后按钮自动隐藏。菜单栏右键的「一键签到 Trae / WorkBuddy」也会在完成后隐藏。豆包的每日提醒与这两项自动签到相互独立。
 
 - Trae：`/trae/api/v2/ug/checkin_credits/status` + `/claim`；`x-device-id` 从本机 `storage.json` 的 `iCubeAuthInfo://icube-dc:<deviceId>` 读取，不能用自造设备号（否则返回 9074）
 - WorkBuddy：`/v2/billing/meter/checkin-activity-status` + `/daily-checkin`

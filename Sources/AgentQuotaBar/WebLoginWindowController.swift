@@ -59,7 +59,7 @@ final class WebLoginWindowController: NSWindowController, WKNavigationDelegate, 
         )
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.textColor = .secondaryLabelColor
-        statusLabel.stringValue = "登录后自动关闭。"
+        statusLabel.stringValue = "登录成功后，此窗口会自动关闭。"
         statusLabel.setAccessibilityLabel("登录状态")
 
         let titles = NSStackView(views: [title, statusLabel])
@@ -283,14 +283,14 @@ final class WebLoginWindowController: NSWindowController, WKNavigationDelegate, 
             switch result {
             case .success(let status):
                 if status.status == "ok" || status.status == "warn" {
-                    self.statusLabel.stringValue = "✓ 已验证：\(status.headline ?? status.detail ?? "已连接")，窗口即将关闭"
+                    self.statusLabel.stringValue = "已验证 · \(status.headline ?? status.detail ?? "已连接")，窗口即将关闭"
                     self.statusLabel.textColor = Theme.success
                     self.onCredential(credential, secondary)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
                         self.close()
                     }
                 } else {
-                    self.statusLabel.stringValue = "✗ \(status.error ?? status.detail ?? "验证失败")，请确认已登录后重试"
+                    self.statusLabel.stringValue = "\(status.error ?? status.detail ?? "验证失败")，请确认已登录后重试"
                     self.statusLabel.textColor = Theme.danger
                     self.captured = false
                     self.rejectedToken = credential
@@ -299,7 +299,7 @@ final class WebLoginWindowController: NSWindowController, WKNavigationDelegate, 
                     self.startPolling()
                 }
             case .failure(let error):
-                self.statusLabel.stringValue = "✗ \(error.localizedDescription)"
+                self.statusLabel.stringValue = error.localizedDescription
                 self.statusLabel.textColor = Theme.danger
             }
         }

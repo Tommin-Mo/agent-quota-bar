@@ -22,8 +22,8 @@ enum Theme {
         switch design {
         case .original: return 10
         case .ink: return 6
-        case .glass: return 16
-        case .claude: return 12
+        case .glass: return 11
+        case .claude: return 9
         }
     }
 
