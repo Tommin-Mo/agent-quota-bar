@@ -16,8 +16,9 @@ function makeChromeCookie(value, password = 'test-password') {
   return Buffer.concat([Buffer.from('v10'), body]);
 }
 
-test('Chrome v10 cookie decryption and host filtering', () => {
+test('Chrome v10 cookie decryption and host filtering', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqb-cookie-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = path.join(dir, 'Cookies');
   const blob = makeChromeCookie('abc123');
   execFileSync('/usr/bin/sqlite3', [db], {
@@ -47,9 +48,10 @@ test('Doubao distinguishes unavailable data from an observed zero', () => {
   assert.equal(doubaoNumber('5,432'), 5432);
 });
 
-test('OpenCode totals exclude future events and accept both cache layouts once', () => {
+test('OpenCode totals exclude future events and accept both cache layouts once', t => {
   const { openCodeCostSummary } = require('../collector/collector.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqb-cost-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const db = path.join(dir, 'usage.db');
   const now = Date.now();
   execFileSync('/usr/bin/sqlite3', [db], { input: `

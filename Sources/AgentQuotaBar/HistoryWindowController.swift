@@ -171,7 +171,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         weekdayLabel.textColor = Theme.secondary
         selectedDate.refreshTracking()
         let headings = row([selectedDate, weekdayLabel, NSView(), dayControls], spacing: 9)
-        let headingsText = ["服务", "当日消耗", "剩余"].map { label($0, size: 12, weight: .medium, color: Theme.secondary) }
+        let headingsText = ["服务", "当日消耗", "剩余额度"].map { label($0, size: 12, weight: .medium, color: Theme.secondary) }
         let columns = ledgerLine(headingsText[0], headingsText[1], headingsText[2])
         columns.identifier = NSUserInterfaceItemIdentifier("ledger-header")
         let scroll = NSScrollView()
@@ -368,7 +368,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         }
         content.addArrangedSubview(separator())
         content.addArrangedSubview(row([swatch(.spent, size: 12), label(UsageLevel.spent.title, size: 12), NSView()], spacing: 7))
-        let note = wrappingLabel("空白表示缺少额度样本。色阶取各服务消耗比例的平均值，包含零消耗。订阅按有消耗的最短周期计算，积分和金额按当天首次余额计算。右侧横条表示当天消耗占比。跨重置累计超过 100% 时横条画满，实际数值保留。", size: 12, color: Theme.secondary, width: width - 36)
+        let note = wrappingLabel("空白表示缺少额度样本。色阶取各服务消耗比例的平均值，包含零消耗。订阅按有消耗的最短周期计算，积分和金额按当天首次余额计算。明细中的箭头对比前一天的已记录消耗，今天按当前采样进度计算。", size: 12, color: Theme.secondary, width: width - 36)
         note.alignment = .left
         content.addArrangedSubview(note)
         for item in content.arrangedSubviews {
@@ -507,9 +507,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             var details: [String] = []
             for id in ids {
                 guard let entry = entriesByProvider[id]?.first(where: { $0.date == key }) else { continue }
-                let values = Self.consumptionLines(entry)
-                var value = values.isEmpty ? "用量未知" : values.joined(separator: " · ")
-                if id == "codex", lowerBoundDays.contains(key) { value = value.replacingOccurrences(of: "本周 ", with: "本周 ≥") }
+                let values = Self.consumptionLines(entry, weeklyFloor: id == "codex" && lowerBoundDays.contains(key))
+                let value = values.isEmpty ? "用量未知" : values.joined(separator: " · ")
                 details.append(ProviderStyles.style(for: id).shortName + " · " + value)
             }
             let dayRecords = (entriesForDay[key] ?? []).sorted {
@@ -768,11 +767,29 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
     private func ledgerLine(_ service: NSView, _ spent: NSView, _ left: NSTextField) -> NSStackView {
         let line = row([service, spent, left], spacing: 12)
         service.setContentHuggingPriority(.init(1), for: .horizontal)
-        spent.widthAnchor.constraint(equalTo: line.widthAnchor, multiplier: 0.38).isActive = true
-        left.alignment = .right
+        // Keep the two readings together when the window is widened.
+        let ideal = spent.widthAnchor.constraint(equalTo: line.widthAnchor, multiplier: 0.29)
+        ideal.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            ideal, spent.widthAnchor.constraint(lessThanOrEqualToConstant: 140),
+            left.widthAnchor.constraint(equalTo: spent.widthAnchor)
+        ])
         left.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        left.widthAnchor.constraint(equalTo: line.widthAnchor, multiplier: 0.27).isActive = true
         return line
+    }
+
+    private func ledgerReading(_ value: String, measured: Bool, accent: Bool) -> NSTextField {
+        let field = label(value, size: measured ? 15 : 13,
+                          weight: accent ? .semibold : (measured ? .medium : .regular),
+                          color: accent ? Theme.accent : (measured ? Theme.text : Theme.secondary), monospaced: true)
+        field.alignment = .left
+        if measured, let space = value.firstIndex(of: " "), value[..<space].contains(where: \.isNumber) {
+            let reading = NSMutableAttributedString(attributedString: field.attributedStringValue)
+            reading.addAttributes([.font: Theme.bodyFont(size: 12, weight: .regular), .foregroundColor: Theme.secondary],
+                                  range: NSRange(space..., in: value))
+            field.attributedStringValue = reading
+        }
+        return field
     }
 
     private func serviceRow(_ entry: UsageHistoryEntry, days: [(key: String, date: String)]) -> NSView {
@@ -781,34 +798,36 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let mark = ProviderMarkView(provider: entry.provider, size: 21)
         let identity = row([mark, name, NSView()], spacing: 5)
-        let values = Self.consumptionLines(entry)
-        var primary = entry.observedZero ? "未见消耗" : values.first ?? (entry.balance != nil ? "仅余额" : "未记录")
         let lowerBound = entry.provider == "codex" && lowerBoundDays.contains(entry.date)
-        if lowerBound { primary = primary.replacingOccurrences(of: "本周 ", with: "本周 ≥") }
-        primary = primary.replacingOccurrences(of: "本周 ", with: "周额度 ")
-            .replacingOccurrences(of: "本月 ", with: "月额度 ")
+        let values = Self.consumptionLines(entry, weeklyFloor: lowerBound)
+        let primary = Self.dailyReading(entry, values: values)
         var remainder = "—"
         if let value = entry.balance, let unit = entry.balanceUnit {
             remainder = Self.displayConsumption(value, unit: unit)
         } else if let value = entry.remainingPercent {
             remainder = ((entry.windows?.count ?? 0) > 1 ? "最低 " : "") + Self.percentText(value)
         }
-        let used = label(primary, size: 13, weight: entry.hasQuotaSpend ? .semibold : .regular,
-                         color: entry.hasQuotaSpend ? Theme.accent : Theme.secondary, monospaced: true)
-        let balance = label(remainder, size: 13, color: Theme.text, monospaced: true)
-        used.alignment = .left
-        let amount = column([used], spacing: 5)
+        let used = ledgerReading(primary, measured: entry.hasQuotaSpend, accent: entry.hasQuotaSpend)
+        let balance = ledgerReading(remainder, measured: remainder != "—", accent: false)
+        let amount = column([used], spacing: 2)
         used.widthAnchor.constraint(equalTo: amount.widthAnchor).isActive = true
-        amount.alignment = .width
         used.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        if let ratio = entry.consumptionPercent, ratio.isFinite, ratio > 0 {
-            let meter = DailyMeter(ratio)
-            amount.addArrangedSubview(meter)
-            meter.widthAnchor.constraint(equalTo: amount.widthAnchor).isActive = true
+        if !lowerBound, !values.isEmpty, let previousKey = days.dropLast().last?.key,
+           !(entry.provider == "codex" && lowerBoundDays.contains(previousKey)),
+           let previous = entriesForDay[previousKey]?.first(where: { $0.provider == entry.provider }),
+           let change = Self.comparison(entry, previous: previous) {
+            let icon = symbol(change.icon, color: Theme.secondary, size: 10)
+            icon.setAccessibilityElement(false)
+            let caption = label(change.caption, size: 11, color: Theme.secondary)
+            caption.refreshTracking()
+            let context = row([icon, caption], spacing: 4)
+            context.setAccessibilityElement(true)
+            context.setAccessibilityLabel(change.caption)
+            amount.addArrangedSubview(context)
         }
         let line = ledgerLine(identity, amount, balance)
         line.identifier = NSUserInterfaceItemIdentifier("ledger-row")
-        line.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+        line.heightAnchor.constraint(greaterThanOrEqualToConstant: amount.arrangedSubviews.count > 1 ? 42 : 30).isActive = true
         line.heightAnchor.constraint(lessThanOrEqualToConstant: 54).isActive = true
         var detail = [style.shortName, "当日消耗 " + primary, "剩余 " + remainder] + values.dropFirst()
         if lowerBound { detail.append("同周期内已观测的最小增量，早于首条记录的消耗未知") }
@@ -819,10 +838,8 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         }
         let weekReadings = days.compactMap { key, date -> String? in
             guard let sample = entriesForDay[key]?.first(where: { $0.provider == entry.provider }) else { return nil }
-            var text = Self.consumptionLines(sample).joined(separator: "、")
-            if entry.provider == "codex" && lowerBoundDays.contains(key) {
-                text = text.replacingOccurrences(of: "本周 ", with: "本周 ≥")
-            }
+            let floor = entry.provider == "codex" && lowerBoundDays.contains(key)
+            let text = Self.consumptionLines(sample, weeklyFloor: floor).joined(separator: "、")
             return text.isEmpty ? nil : date + "  " + text
         }
         var tip = detail.joined(separator: " · ")
@@ -863,7 +880,37 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         return label + Self.percentText(average)
     }
 
-    static func consumptionLines(_ entry: UsageHistoryEntry) -> [String] {
+    private static func dailyReading(_ entry: UsageHistoryEntry, values: [String]) -> String {
+        if entry.observedZero { return "未见消耗" }
+        guard let first = values.first else { return entry.balance != nil ? "仅余额" : "未记录" }
+        if let period = entry.smallestPeriodName, first.hasPrefix(period + " ") {
+            let unit = ["本周": "周额度", "本月": "月额度", "本日": "日额度"][period] ?? period
+            return String(first.dropFirst(period.count + 1)) + " " + unit
+        }
+        return first
+    }
+
+    // Compare observations, never a wallet against its opening balance or different quota windows.
+    static func comparison(_ entry: UsageHistoryEntry, previous: UsageHistoryEntry) -> (icon: String, caption: String)? {
+        guard entry.provider == previous.provider, let id = entry.identity, !id.isEmpty,
+              id == previous.identity, entry.plan == previous.plan,
+              entry.balanceUnit == previous.balanceUnit,
+              let unit = entry.balanceUnit ?? entry.smallestPeriodName.map({ "周期：" + $0 }),
+              let current = entry.recordedDailyTotals[unit], current.isFinite, current > 0,
+              let prior = previous.recordedDailyTotals[unit], prior.isFinite, prior >= 0,
+              entry.recordedDailyTotals.count == 1, previous.recordedDailyTotals.count == 1,
+              [entry, previous].allSatisfy({ day in
+                  (day.walletSamples?.keys.allSatisfy { $0 == id } ?? true) &&
+                  (day.openingBalances?.keys.allSatisfy { $0 == id } ?? true)
+              }) else { return nil }
+        if prior == 0 {
+            return previous.observedZero ? ("arrow.up.right", "前一天未见消耗") : nil
+        }
+        guard displayConsumption(current, unit: unit) != displayConsumption(prior, unit: unit) else { return nil }
+        return current > prior ? ("arrow.up.right", "高于前一天") : ("arrow.down.right", "低于前一天")
+    }
+
+    static func consumptionLines(_ entry: UsageHistoryEntry, weeklyFloor: Bool = false) -> [String] {
         let totals = entry.recordedDailyTotals
         let known = totals.filter { $0.key.hasPrefix("周期：") || ["积分", "额度"].contains($0.key) || Locale.commonISOCurrencyCodes.contains($0.key) }
         let positive = known.filter { !$0.key.hasPrefix("周期：") && $0.value > 0 }.sorted { $0.key < $1.key }
@@ -871,7 +918,11 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
         let chosenPeriod = entry.smallestPeriodName
         if let chosenPeriod, let amount = known["周期：" + chosenPeriod] {
             if amount > 0 {
-                lines.append(displayConsumption(amount, unit: "周期：" + chosenPeriod))
+                if weeklyFloor && chosenPeriod == "本周" {
+                    lines.append(amount < 0.01 ? "本周 >0%" : "本周 ≥" + amount.formatted(.number.rounded(rule: .down).precision(.fractionLength(0...2))) + "%")
+                } else {
+                    lines.append(displayConsumption(amount, unit: "周期：" + chosenPeriod))
+                }
             } else if entry.observedZero {
                 lines.append("0%")
             }
@@ -1105,34 +1156,6 @@ private final class HistoryDayCell: NSButton {
     }
 }
 
-
-/// Same-day usage on a fixed percentage scale. Never infer a denominator from the remaining balance.
-private final class DailyMeter: NSView {
-    private let percent: Double
-
-    init(_ percent: Double) {
-        self.percent = percent
-        super.init(frame: .zero)
-        heightAnchor.constraint(equalToConstant: 5).isActive = true
-        setAccessibilityElement(true)
-        setAccessibilityRole(.levelIndicator)
-        setAccessibilityLabel("当日消耗占比")
-        setAccessibilityValue(HistoryWindowController.percentText(percent))
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let rail = NSBezierPath(roundedRect: bounds, xRadius: 2.5, yRadius: 2.5)
-        Theme.accent.withAlphaComponent(0.13).setFill()
-        rail.fill()
-        rail.addClip()
-        Theme.accent.setFill()
-        var fill = bounds
-        fill.size.width = max(1, bounds.width * CGFloat(min(percent, 100) / 100))
-        fill.fill()
-    }
-}
 
 struct TokenDay: Equatable {
     let date: String

@@ -1675,6 +1675,12 @@ check(ledgerRows.count == 2 && ledgerRows.allSatisfy { row in
         return abs(data.maxX - heading.maxX) <= 1 && abs(data.minX - heading.minX) <= 1
     }
 }, "daily usage and balances align with the ledger headers")
+check(ledgerRows.allSatisfy { row in
+    let spent = row.arrangedSubviews[1]
+    let remaining = row.arrangedSubviews[2]
+    let distance = remaining.alignmentRect(forFrame: remaining.frame).minX - spent.alignmentRect(forFrame: spent.frame).minX
+    return (remaining as? NSTextField)?.alignment == .left && (90...153).contains(distance)
+}, "daily and remaining values stay paired and share leading alignment")
 check(ledgerRows.allSatisfy { $0.arrangedSubviews.count == 3 && !$0.arrangedSubviews.contains { $0.accessibilityLabel()?.contains("近七日") == true } },
       "service rows only show identity, measured daily usage and remaining quota")
 let missingTokens = TokenDay(date: "12/27", count: nil, spent: true)
@@ -1704,8 +1710,47 @@ do {
     try! JSONEncoder().encode([measured,balanceOnly]).write(to:HistoryStore.shared.fileURL)
     let view = HistoryWindowController()
     let fields = views(view.window!.contentView!)
-    let meters = fields.filter { $0.accessibilityLabel() == "当日消耗占比" }
-    check(meters.count == 1 && (meters.first?.accessibilityValue() as? String) == "14%", "daily usage meter reflects measured spend, never remaining or unknown")
+    check(labels(view.window!.contentView!).contains("14% 周额度") &&
+          !fields.contains { $0.accessibilityRole() == .levelIndicator },
+          "daily amount comes first without an empty percentage track")
+    measured.dailyTotals = ["周期：本周": 0.0001]
+    check(HistoryWindowController.consumptionLines(measured, weeklyFloor: true) == ["本周 >0%"],
+          "a tiny lower bound never becomes a conflicting greater-than and less-than label")
+    measured.dailyTotals = ["周期：本周": 19.998]
+    check(HistoryWindowController.consumptionLines(measured, weeklyFloor: true) == ["本周 ≥19.99%"],
+          "a lower bound never rounds up")
+    var used = UsageHistoryEntry(date: todayKey, provider: "workbuddy", balance: 3389)
+    used.identity = "first"
+    used.balanceUnit = "积分"
+    used.dailyTotals = ["积分": 21.05]
+    used.openingBalances = ["first": 3403]
+    let previousKey = HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: Date())!)
+    var past = UsageHistoryEntry(date: previousKey, provider: used.provider)
+    past.identity = used.identity
+    past.balanceUnit = used.balanceUnit
+    func trend() -> String? { HistoryWindowController.comparison(used, previous: past)?.caption }
+    check(trend() == nil, "missing yesterday is not an increase")
+    past.dailyTotals = ["积分": 0]
+    check(trend() == "前一天未见消耗", "a small wallet change is readable next to an observed zero")
+    try! JSONEncoder().encode([used, past]).write(to: HistoryStore.shared.fileURL)
+    view.refreshForExternalSnapshot()
+    let walletRoot = view.window!.contentView!
+    check(labels(walletRoot).contains("21.05 积分") && labels(walletRoot).contains("前一天未见消耗"),
+          "the history row shows the real wallet amount with yesterday's observed state")
+    past.dailyTotals = ["积分": 21.04999]
+    check(trend() == nil, "equal visible amounts do not show a trend")
+    past.dailyTotals = ["积分": 25]
+    check(trend() == "低于前一天", "compare point amounts directly")
+    past.identity = "other"
+    check(trend() == nil, "no comparison across accounts")
+    past.identity = used.identity
+    past.openingBalances = ["first": 20, "other": 40]
+    check(trend() == nil, "mixed wallets cannot be compared")
+    past.openingBalances = nil
+    past.dailyTotals = ["积分": -1]
+    check(trend() == nil, "invalid totals never produce trends")
+    past.dailyTotals = ["周期：本周": 5]
+    check(trend() == nil, "no comparison across units")
     view.close()
 }
 // Compare accounting paths when an old service sample arrives in a new envelope.
