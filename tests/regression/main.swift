@@ -70,6 +70,56 @@ try! [usageEvent(100,100), usageEvent(100,100), usageEvent(200,100), usageEvent(
 let replayUsage = LocalUsageStore(home:repeatedDir.deletingLastPathComponent().deletingLastPathComponent()).summarySync(for:usageDay,providers:["codex"])
 check(replayUsage.tokens == 310, "ignore only identical consecutive counters and usage in a rollout")
 
+// Match either event at every possible cut through its marker. A growing
+// rollout can also replace earlier data, so never trust the new tail alone.
+do {
+    let home = usageHome.deletingLastPathComponent().appendingPathComponent("marker-cuts")
+    let dir = home.appendingPathComponent(".codex/sessions")
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("rollout.jsonl")
+    let store = LocalUsageStore(home: home)
+    func read() -> LocalUsageSummary { store.summarySync(for: usageDay, providers: ["codex"]) }
+    let block = 256 * 1024
+    var bytes = Data()
+    var models = Set<String>()
+    for marker in ["\"thread_settings_applied\"", "\"token_count\""] {
+        for cut in 1..<marker.utf8.count {
+            let model = "test-\(cut)"
+            let line: String
+            if marker.contains("settings") {
+                models.insert(model)
+                line = usageLines[0].replacingOccurrences(of: "gpt-test", with: model)
+            } else { line = usageEvent(0, 1) }
+            let prefix = line[..<line.range(of: marker)!.lowerBound].utf8.count
+            let pad = block - bytes.count % block - prefix - cut
+            bytes.append(Data(repeating: 0x20, count: pad))
+            bytes.append(contentsOf: (line + "\n").utf8)
+        }
+    }
+    bytes.append(contentsOf: "\"t\n\"thread_settings_applied_extra\"\n\"token_coun".utf8)
+    try! bytes.write(to: file)
+    let summary = read()
+    check(summary.tokens == "\"token_count\"".utf8.count - 1 && summary.models == models,
+          "both event markers survive every block split and ignore truncated or near matches")
+    let first = usageEvent(0, 41) + "\n"
+    try! Data(first.utf8).write(to: file)
+    check(read().tokens == 41, "a truncated rollout replaces the same day's prior reading")
+    let revised = usageEvent(0, 52) + "\n" + usageEvent(0, 23)
+    try! Data(revised.utf8).write(to: file)
+    check(read().tokens == 75, "a growing rollout rechecks edits to earlier bytes")
+}
+
+do {
+    let store = LocalUsageStore(home: usageHome)
+    let dates = [usageDay, "1900-01-01", "invalid"]
+    let preview = store.archivedSummaries(for: dates, providers: ["codex"])
+    check(preview.count == 1 && preview[usageDay]?.tokens == 1650 &&
+          preview[usageDay]?.models.isEmpty == true && preview[usageDay]?.retainedSources == ["codex"],
+          "first paint reuses only valid cached days, without retaining model names")
+    check(store.archivedSummaries(for: dates, providers: ["opencode"]).isEmpty &&
+          store.archivedSummaries(for: dates, providers: []).isEmpty, "disabled and missing sources stay absent in preview")
+}
+
 // A rollout that crosses midnight must split by each event's own timestamp.
 let previousDay = HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: start)!)
 let spillDir = usageHome.appendingPathComponent(".codex/sessions/" + previousDay.replacingOccurrences(of: "-", with: "/"))
@@ -385,6 +435,27 @@ check(NotificationService.reminderRequest(hour: -1) == nil && NotificationServic
 check(descendants.contains { ($0 as? NSButton)?.title == "打开豆包" } &&
       descendants.contains { ($0 as? NSPopUpButton)?.title == "不提醒" && ($0 as? NSPopUpButton)?.numberOfItems == 25 },
       "Doubao has an explicit client action and no default reminder")
+check(descendants.contains { ($0 as? AccentSwitch)?.accessibilityLabel() == "豆包工作后台自动签到"
+    && ($0 as? AccentSwitch)?.isOn == false }, "automatic Doubao claim has an independent opt-in")
+do {
+    let isolated = QuotaService(publishWidgets: false)
+    let api = CheckinService(service: isolated)
+    let t = ISO8601DateFormatter.internet.date(from: "2026-12-31T16:00:00Z")!
+    check(CheckinService.beijingDay(t) == "2027-01-01" && CheckinService.beijingDay(t.addingTimeInterval(-1)) == "2026-12-31",
+          "Beijing check-in day rolls over independently of system time zone")
+    isolated.config.set("checkin.doubao.enabled", true)
+    isolated.config.set("checkin.doubao.start", "2027-01-01")
+    check(api.doubaoStatus(at: t.addingTimeInterval(-1)).contains("明日起"), "first claim starts tomorrow")
+    isolated.config.set("checkin.doubao.date", "2027-01-01")
+    isolated.config.set("checkin.doubao.state", "pending")
+    check(!api.doubaoStatus(at: t).contains("已签"), "pending is not reported as success")
+    isolated.config.set("checkin.doubao.state", "confirmed")
+    check(api.doubaoStatus(at: t) == "今日已签" && !api.doubaoStatus(at: t.addingTimeInterval(86400)).contains("已签"),
+          "only a current server confirmation counts")
+    isolated.config.set("providers.doubao.quotaRevision", "replacement")
+    check(!api.doubaoEnabled && !api.doubaoStatus(at: t).contains("已签"),
+          "changing Doubao credentials invalidates consent and previous account state")
+}
 let threshold = descendants.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "DeepSeek CNY阈值" }!
 for (input, expected) in [("abc",5.0), ("235000",5), ("",5), ("-1",5), ("0.5",0.5), ("0",0)] {
     threshold.stringValue = input
@@ -618,6 +689,25 @@ check(UsageTracker.shared.todaySpent(for:"deepseek") == 0.75, "B1 to B0.5 to B0.
 check(UsageTracker.shared.todaySpent(for:"deepseek", identity:cash("A",90).identity) == 10 &&
       UsageTracker.shared.todaySpent(for:"deepseek", identity:cash("C",80).identity) == nil,
       "an inactive wallet keeps its own spend and a new wallet never inherits it")
+
+do {
+    let a = cash("A",90), b = cash("B",0.25)
+    let spending = UsageTracker.shared.spending(for: [a, b, codex])
+    check(spending[a] == 10 && spending[b] == 0.75 && spending[cash("C",80)] == nil && spending[codex] == nil,
+          "one rendering pass reads spending by account without cross-contamination")
+    let reference = DateFormatter()
+    reference.locale = Locale(identifier: "en_US_POSIX")
+    reference.dateFormat = "yyyy-MM-dd"
+    for name in ["America/Los_Angeles", "Asia/Shanghai", "Europe/London"] {
+        let zone = TimeZone(identifier: name)!
+        reference.timeZone = zone
+        let timestamps = ["2024-02-29T00:00:00Z","2026-12-31T16:00:00Z","2026-03-08T10:00:00Z","2026-11-01T09:00:00Z"]
+        check(timestamps.allSatisfy {
+            let date = ISO8601DateFormatter.internet.date(from: $0)!
+            return localQuotaDay(date, timeZone: zone) == reference.string(from: date)
+        }, "spending and check-in day keys match POSIX dates in " + name)
+    }
+}
 
 let partial = provider("opencode",[window("本周",0.4)])
 check(partial.displayPrimaryValue != "0%" && provider("opencode",[window("本周",99.6)]).displayPrimaryValue != "100%", "fractional quota preserves endpoints")
@@ -1485,11 +1575,47 @@ let countDays: () -> Int = {
     views(historyRoot).compactMap { $0 as? NSButton }.filter { ($0.identifier?.rawValue).flatMap { historyDateFormat.date(from: $0) } != nil }.count
 }
 let originalDayCount = countDays()
+let displayCalendar = Calendar(identifier: .gregorian)
+let expectedMonthCount = displayCalendar.range(of: .day, in: .month, for: Date())!.count
 let recentDays = Set(views(historyRoot).compactMap { ($0 as? NSButton)?.identifier?.rawValue })
-check((0..<35).allSatisfy { recentDays.contains(HistoryStore.dayKey(Calendar.current.date(byAdding: .day, value: -$0, to: start)!)) }, "all 35 days through today are reachable without month navigation")
+check(originalDayCount == expectedMonthCount && (1...expectedMonthCount).allSatisfy {
+    recentDays.contains(String(todayKey.prefix(8)) + String(format:"%02d", $0))
+}, "the calendar contains only the selected natural month, including disabled future dates")
+do {
+    var gregorian = Calendar(identifier: .gregorian)
+    gregorian.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    func local(_ y: Int, _ m: Int, _ d: Int) -> Date {
+        gregorian.date(from: DateComponents(year:y,month:m, day:d))!
+    }
+    for (date, count, rows) in [(local(2021,2,28),28,4), (local(2024,2,29),29,5),
+                              (local(2026,3,31),31,6), (local(2026,11,30),30,6)] {
+        let page = HistoryStore.month(containing: date, now:date, calendar:gregorian)
+        check(page.days.compactMap { $0 }.count == count && page.rows == rows && page.next == nil &&
+              page.days.enumerated().allSatisfy { index, date in
+                  date.map { (gregorian.component(.weekday,from:$0)+5)%7 == index%7 } ?? true
+              }, "Gregorian month aligns weekdays over DST: " + String(count))
+    }
+    let jan = local(2027,1,1)
+    let current = HistoryStore.month(containing:jan, now:jan, calendar:gregorian)
+    let prior = HistoryStore.month(containing:current.previous!, now:jan, calendar:gregorian)
+    check(current.previous == local(2026,12,31) && prior.next == jan && current.keys == prior.keys &&
+          current.keys.suffix(7).first == "2026-12-26" && current.lastAvailable == jan,
+          "January 1 retains the previous December in the weekly totals")
+    let march = local(2026,3,1)
+    let oldest = HistoryStore.month(containing:local(2025,1,1),now:march,calendar:gregorian)
+    check(oldest.firstAvailable == local(2026,1,26) && oldest.previous == nil &&
+          oldest.next == local(2026,2,1) && oldest.keys.count == HistoryStore.retentionDays,
+          "the oldest available month never fabricates expired data")
+}
 func shiftSelection(_ name: String) {
     views(historyRoot).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == name }?.performClick(nil)
 }
+shiftSelection("上个月")
+check(history.selectedDay.hasPrefix(String(HistoryStore.dayKey(displayCalendar.date(byAdding:.month, value:-1, to: Date())!).prefix(7))), "previous month selects an available date")
+shiftSelection("下个月")
+check(history.selectedDay == String(todayKey.prefix(8)) + "01", "next month starts on the first day")
+shiftSelection("回到今天")
+check(history.selectedDay == todayKey, "return to today across calendar pages")
 shiftSelection("前一天")
 let priorDate = Calendar.current.date(byAdding: .day, value: -1, to: start)!
 check(labels(historyRoot).contains("\(Calendar.current.component(.month, from: priorDate))月\(Calendar.current.component(.day, from: priorDate))日"), "previous day moves across a month boundary when necessary")
@@ -1512,7 +1638,7 @@ for i in 0..<30 {
         }
         let viewport = views(historyRoot).compactMap { $0 as? NSScrollView }.first
         readableDetail = readableDetail && (viewport?.contentSize.height ?? 0) >= 120
-        intactGrid = intactGrid && countDays() == originalDayCount && originalDayCount == HistoryStore.retentionDays
+        intactGrid = intactGrid && countDays() == originalDayCount && originalDayCount == expectedMonthCount
     }
 }
 history.window!.orderOut(nil)
@@ -1549,14 +1675,14 @@ check(ledgerRows.count == 2 && ledgerRows.allSatisfy { row in
         return abs(data.maxX - heading.maxX) <= 1 && abs(data.minX - heading.minX) <= 1
     }
 }, "daily usage and balances align with the ledger headers")
-check(ledgerRows.allSatisfy { $0.arrangedSubviews.count == 4 && $0.arrangedSubviews[1].accessibilityLabel()?.contains("近七日") == true },
-      "each service has its own seven-day visual history")
+check(ledgerRows.allSatisfy { $0.arrangedSubviews.count == 3 && !$0.arrangedSubviews.contains { $0.accessibilityLabel()?.contains("近七日") == true } },
+      "service rows only show identity, measured daily usage and remaining quota")
 let missingTokens = TokenDay(date: "12/27", count: nil, spent: true)
 check(missingTokens.quotaOnly && missingTokens.reading.contains("缺少本机 Token") &&
       !TokenDay(date: "12/28", count: 1, spent: true).quotaOnly &&
       !TokenDay(date: "12/24", count: nil, spent: false).quotaOnly, "quota spend without tokens is distinct from missing and counted days")
 let tokenCard = views(overallRoot).first { $0.identifier?.rawValue == "token-card" }!
-check(tokenCard.enclosingScrollView == nil && views(tokenCard).contains { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true } && labels(tokenCard).contains("Codex") && labels(tokenCard).contains("OpenCode") && !labels(tokenCard).contains("其他"), "local trend and counters live together outside the service scroll view")
+check(tokenCard.enclosingScrollView == nil && views(tokenCard).contains { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true } && !labels(tokenCard).contains("Codex") && !labels(tokenCard).contains("OpenCode") && !labels(tokenCard).contains("其他"), "absent sources never leave names or placeholders in the token card")
 if let trend = views(tokenCard).first(where: { $0.accessibilityLabel()?.hasPrefix("近七天本机") == true }) {
     let location = trend.convert(NSPoint(x: trend.bounds.width * 4.5 / 7, y: 60), to: nil)
     let event = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
@@ -1571,6 +1697,17 @@ if let trend = views(tokenCard).first(where: { $0.accessibilityLabel()?.hasPrefi
 overallHistory.refreshForExternalSnapshot()
 check(!views(overallRoot).contains { ($0 as? NSButton)?.title.contains("零消耗服务") == true }, "refresh keeps zero rows inline")
 overallHistory.close()
+do {
+    var measured = UsageHistoryEntry(date: todayKey, provider:"codex")
+    measured.dailyTotals = ["周期：本周": 14]
+    measured.remainingPercent = 78
+    try! JSONEncoder().encode([measured,balanceOnly]).write(to:HistoryStore.shared.fileURL)
+    let view = HistoryWindowController()
+    let fields = views(view.window!.contentView!)
+    let meters = fields.filter { $0.accessibilityLabel() == "当日消耗占比" }
+    check(meters.count == 1 && (meters.first?.accessibilityValue() as? String) == "14%", "daily usage meter reflects measured spend, never remaining or unknown")
+    view.close()
+}
 // Compare accounting paths when an old service sample arrives in a new envelope.
 let faultLedger = HistoryStore(configURL: URL(fileURLWithPath: fixture).deletingLastPathComponent()
     .appendingPathComponent("fault-ledger/config.json"))
@@ -1991,6 +2128,15 @@ do {
     let service = QuotaService(publishWidgets:false)
     QuotaStyle.apply(service.config)
     let panel = QuotaPanelController(service:service)
+    do {
+        let deferred = QuotaPanelController(service: service)
+        deferred.updateCheckin(status:"签到中",detail:"",done:false,running:true)
+        check(!deferred.compact.isViewLoaded, "status update doesn't load pagination before first display")
+        let done = views(deferred.compact.view).compactMap { $0 as? HeaderIconButton }.first { $0.hintText == "一键签到 Trae / WorkBuddy" }
+        check(done?.isEnabled == false && done?.isHidden == false, "running check-in is disabled on first paginated display")
+        deferred.updateCheckin(status:"完成",detail:"",done:true,running:false)
+        check(done?.isHidden == true, "completed check-in is hidden on paginated display")
+    }
     let sample = [
         provider("opencode",[window("5 小时",100),window("本周",72),window("本月",33)],["serviceStatus":"degraded"]),
         provider("codex",[window("5 小时",64),window("本周",79),window("本月",18)],["serviceStatus":"degraded"]),

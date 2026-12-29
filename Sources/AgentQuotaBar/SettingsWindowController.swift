@@ -268,6 +268,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private lazy var appearancePicker = AppearanceSegments()
     private let appearanceModes = ["system", "light", "dark"]
     private lazy var checkinSwitch = AccentSwitch()
+    private lazy var doubaoAuto = AccentSwitch()
+    private lazy var doubaoState = NSTextField(labelWithString: "")
     private lazy var checkinHourPopup = SettingsPopUpButton(frame: .zero, pullsDown: false)
     private lazy var checkinStatusLabel = NSTextField(labelWithString: "")
     private lazy var checkinButton = ThemeButton(title: "立即签到", target: nil, action: nil)
@@ -719,6 +721,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func makeDoubaoSection() -> NSView {
         let open = styleActionButton(ThemeButton(title: "打开豆包", target: self, action: #selector(openDoubao)))
         let popup = SettingsPopUpButton(frame: .zero, pullsDown: false)
+        doubaoAuto.setAccessibilityLabel("豆包工作后台自动签到")
+        doubaoAuto.target = self
+        doubaoAuto.action = #selector(changeDoubaoAuto)
+        doubaoState.font = .systemFont(ofSize: 12)
+        doubaoState.setAccessibilityLabel("豆包工作签到状态")
+        let controls = NSStackView(views: [doubaoState, doubaoAuto])
+        controls.orientation = .horizontal
+        controls.alignment = .centerY
+        controls.spacing = 10
         popup.addItem(withTitle: "不提醒")
         for hour in 0...23 { popup.addItem(withTitle: String(format: "每天 %02d:00", hour)) }
         popup.setAccessibilityLabel("豆包工作签到提醒（北京时间）")
@@ -726,11 +737,28 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         popup.action = #selector(changeDoubaoReminder(_:))
         setWidth(SettingsLayout.actionWidth, for: popup)
         loadDoubaoReminder(popup)
+        popup.controlSize = .large
+        popup.font = .systemFont(ofSize: 13, weight: .medium)
+        popup.contentTintColor = Theme.accent
+        let manual = NSStackView(views: [open, popup])
+        manual.orientation = .horizontal
+        manual.alignment = .centerY
+        manual.spacing = 10
         return settingSection("豆包工作", symbol: "calendar", rows: [
-            controlRow("每日签到", open, caption: "在官方客户端领取，签到结果以活动页为准。"),
+            controlRow("后台自动签到", controls, caption: "使用非公开活动接口，可能影响当日奖励。未确认时当天不重试。"),
             separator(),
-            controlRow("签到提醒（北京时间）", popup, caption: nil)
+            controlRow("签到提醒（北京时间）", manual, caption: nil)
         ])
+    }
+
+    @objc private func changeDoubaoAuto() {
+        var changes: [String: Any] = ["checkin.doubao.enabled": doubaoAuto.isOn]
+        if doubaoAuto.isOn {
+            changes["checkin.doubao.revision"] = service.config.string("providers.doubao.quotaRevision")
+            changes["checkin.doubao.start"] = CheckinService.beijingDay(Date().addingTimeInterval(86400))
+        }
+        _ = persist(changes)
+        updateCheckinStatus()
     }
 
     @objc private func openDoubao() {
@@ -1809,6 +1837,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if index == 2, previous !== pageViews[index], pageViews[index] != nil {
             updateProviderStatuses(service.snapshot)
         }
+        if index == 3 {
+            checkin.refreshFromDisk()
+            updateCheckinStatus()
+        }
         let page = pageViews[index] ?? makePage(index)
         page.isHidden = false
         for (i, button) in navButtons.enumerated() {
@@ -1976,7 +2008,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let hasFailure = service.config.string("checkin.lastSummary").contains("失败")
         checkinStatusLabel.textColor = hasFailure ? Theme.warning : Theme.secondary
         checkinSwitch.isOn = checkin.isAutoEnabled
-        checkinHourPopup.isEnabled = checkinSwitch.isOn
+        let config = service.config
+        doubaoAuto.isOn = checkin.doubaoEnabled
+        let available = config.bool("providers.doubao.enabled", default: true)
+            && !config.string("providers.doubao.cookie").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        doubaoAuto.isEnabled = LaunchAgentInstaller.ownsBackgroundTasks && (available || doubaoAuto.isOn)
+        doubaoState.stringValue = available ? checkin.doubaoStatus() : "请先配置豆包登录态"
+        doubaoState.textColor = Theme.secondary
+        checkinHourPopup.isEnabled = checkinSwitch.isOn || doubaoAuto.isOn
         checkinButton.title = checkin.isRunning ? "签到中…" : "立即签到"
         checkinButton.isEnabled = !checkin.isRunning
         checkinButton.isHidden = checkin.hasCheckedInToday

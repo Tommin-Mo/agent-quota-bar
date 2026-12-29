@@ -1,6 +1,6 @@
 import Foundation
 
-/// 每日自动签到：只处理 Trae + WorkBuddy。豆包只做额度监控，不参与签到。
+/// 前台一键签到只处理 Trae + WorkBuddy。豆包单独由已有的 LaunchAgent 调度。
 /// 由 App 启动时和每 15 分钟的定时器触发；同一天成功后不再重复。
 final class CheckinService {
     private let service: QuotaService
@@ -70,6 +70,31 @@ final class CheckinService {
         case "failed": return "签到失败"
         default: return "待签到"
         }
+    }
+
+    static func beijingDay(_ now: Date) -> String {
+        localQuotaDay(now, timeZone: TimeZone(secondsFromGMT: 8 * 3600)!)
+    }
+
+    var doubaoEnabled: Bool {
+        config.bool("checkin.doubao.enabled", default: false)
+            && config.string("checkin.doubao.revision") == config.string("providers.doubao.quotaRevision")
+    }
+
+    func doubaoStatus(at now: Date = Date()) -> String {
+        let today = Self.beijingDay(now)
+        let time = String(format: "%02d:00", scheduledHour)
+        guard doubaoEnabled else { return "关闭" }
+        if config.string("checkin.doubao.start") > today { return "明日起北京时间 " + time }
+        if config.string("checkin.doubao.date") == today {
+            switch config.string("checkin.doubao.state") {
+            case "already", "confirmed": return "今日已签"
+            case "rejected": return "平台未接受，请在豆包核对"
+            case "skipped": return "无法确认领取条件，今日跳过"
+            default: return "结果待确认，今日不重试"
+            }
+        }
+        return "每天北京时间 " + time
     }
 
     var isRunning: Bool { running }
@@ -182,10 +207,7 @@ final class CheckinService {
     }
 
     private static var todayKey: String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        localQuotaDay()
     }
 
     private static let iso: ISO8601DateFormatter = {

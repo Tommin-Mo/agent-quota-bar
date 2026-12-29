@@ -8,15 +8,30 @@ cfg="${AGENT_QUOTA_CONFIG:-$HOME/.config/agent-quota/config.json}"
 if [[ -r "$cfg" ]] && zmodload zsh/datetime; then
   strftime -s today '%Y-%m-%d'
   strftime -s hour '%H'
-  if [[ "$(/usr/bin/plutil -extract checkin.auto raw -expect bool -o - "$cfg" 2>/dev/null)" == false ]]; then
-    exit 0
-  fi
-  if [[ "$(/usr/bin/plutil -extract checkin.lastDate raw -expect string -o - "$cfg" 2>/dev/null)" == "$today" ]]; then
-    exit 0
-  fi
   scheduled=$(/usr/bin/plutil -extract checkin.hour raw -expect integer -o - "$cfg" 2>/dev/null)
-  if [[ "$scheduled" == <0-23> ]] && (( 10#$hour < scheduled )); then
-    exit 0
+  exec_due=0
+  # A separate opt-in can be due even if the other two services have finished.
+  if [[ "$(/usr/bin/plutil -extract checkin.doubao.enabled raw -expect bool -o - "$cfg" 2>/dev/null)" == true ]]; then
+    start=$(/usr/bin/plutil -extract checkin.doubao.start raw -expect string -o - "$cfg" 2>/dev/null)
+    last=$(/usr/bin/plutil -extract checkin.doubao.date raw -expect string -o - "$cfg" 2>/dev/null)
+    bj=$(TZ=Asia/Shanghai /bin/date +%F:%H)
+    day=${bj%:*}
+    if [[ -n "$start" && "$start" < "$day" || "$start" == "$day" ]]; then
+      if [[ "$last" < "$day" && "${scheduled:-9}" == <0-23> ]] && (( 10#${bj##*:} >= 10#${scheduled:-9} )); then
+        exec_due=1
+      fi
+    fi
+  fi
+  if [[ "$exec_due" != 1 ]]; then
+    if [[ "$(/usr/bin/plutil -extract checkin.auto raw -expect bool -o - "$cfg" 2>/dev/null)" == false ]]; then
+      exit 0
+    fi
+    if [[ "$(/usr/bin/plutil -extract checkin.lastDate raw -expect string -o - "$cfg" 2>/dev/null)" == "$today" ]]; then
+      exit 0
+    fi
+    if [[ "$scheduled" == <0-23> ]] && (( 10#$hour < scheduled )); then
+      exit 0
+    fi
   fi
 fi
 NODE="$(command -v node 2>/dev/null || true)"

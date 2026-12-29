@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var outsideGlobal: Any?
     private var outsideLocal: Any?
     private var pendingMenuDismissal: DispatchWorkItem?
+    private var idleRelease: DispatchWorkItem?
     private let service = QuotaService()
     private lazy var checkin = CheckinService(service: service)
     private var scheduler: RefreshScheduler!
@@ -247,6 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.historyFrame = controller.window?.frame
                 self.historyDay = controller.selectedDay
                 self.historyController = nil
+                self.releaseAfterClosing()
             }
             historyController = controller
         } else {
@@ -964,12 +966,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quotaPanel?.setFrame(NSRect(x: x, y: panelAnchor.y - size.height, width: size.width, height: size.height), display: true)
     }
 
+    // Coalesce fast reopens and wait until AppKit has retired the window.
+    // Return unused allocator pages only while the UI is idle.
+    private func releaseAfterClosing() {
+        idleRelease?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.quotaPanel == nil, self.settingsController == nil,
+                  self.historyController == nil, self.setupControllers.isEmpty,
+                  !self.service.isRefreshing else { return }
+            DispatchQueue.global(qos: .utility).async {
+                _ = malloc_zone_pressure_relief(nil, 0)
+            }
+        }
+        idleRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+    }
+
     func closePopover() {
         pendingMenuDismissal?.cancel()
         pendingMenuDismissal = nil
         if let panel = quotaPanel {
             quotaPanel = nil
             popoverController.dismissPanel(panel)
+            releaseAfterClosing()
         }
         if let outsideGlobal { NSEvent.removeMonitor(outsideGlobal); self.outsideGlobal = nil }
         if let outsideLocal { NSEvent.removeMonitor(outsideLocal); self.outsideLocal = nil }
@@ -1124,6 +1143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.settingsPage = controller.selectedPage
                 self.settingsFrame = controller.window?.frame
                 self.settingsController = nil
+                self.releaseAfterClosing()
                 if restoreAccessory { NSApp.setActivationPolicy(.accessory) }
             }
             settingsController = controller
@@ -1156,6 +1176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.onClose = { [weak self] in
             self?.setupControllers[provider] = nil
+            self?.releaseAfterClosing()
         }
         setupControllers[provider] = controller
         controller.showWindow(nil)

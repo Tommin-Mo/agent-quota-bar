@@ -112,6 +112,15 @@ extension ISO8601DateFormatter {
     }()
 }
 
+// The check-in and spending files use the local Gregorian date, even if
+// the user's preferred calendar is different. Read the zone on every call.
+func localQuotaDay(_ date: Date = Date(), timeZone: TimeZone = .current) -> String {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    let c = calendar.dateComponents([.year, .month, .day], from: date)
+    return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+}
+
 /// 宽松解析：带/不带毫秒的 ISO8601、只有日期的 `yyyy-MM-dd`、以及秒/毫秒时间戳字符串。
 enum FlexibleDateParser {
     static func date(from raw: String?) -> Date? {

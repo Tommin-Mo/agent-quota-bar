@@ -107,7 +107,8 @@ struct QuotaReadout {
         else if let status = p.serviceStatus, status != "ok" { note = status == "outage" ? "服务故障" : "服务降级" }
         else if windows.isEmpty, let risk = p.lowestWindow, p.riskTier <= 2 { note = risk.label + " " + p.valueText(risk) }
         else { note = "" }
-        value = !p.isUsable ? "—" : p.displayPrimaryValue.isEmpty ? "未知" : p.displayPrimaryValue
+        let primary = p.isUsable ? p.displayPrimaryValue : "—"
+        value = primary.isEmpty ? "未知" : primary
     }
 
     func changesReading(from previous: QuotaReadout) -> Bool {
@@ -645,10 +646,11 @@ final class QuotaOverview: NSView {
             changes.append((tile,next))
         }
         var changedIndex = 0
+        let spending = UsageTracker.shared.spending(for: changes.map { $0.1.provider })
         for (tile,next) in changes {
             let changed = next.changesReading(from: tile.item)
             tile.replaceReading(next)
-            configure(tile)
+            configure(tile, spent: spending[next.provider])
             if changed {
                 QuotaMotion.reading(tile, index: changedIndex)
                 changedIndex += 1
@@ -786,21 +788,24 @@ final class QuotaOverview: NSView {
                 }
             }
         }
+        let spending = UsageTracker.shared.spending(for: providers)
         for (item,r,usesSharedHeader) in plans {
             let tile = QuotaTile(item:item, frame:r, usesSharedHeader:usesSharedHeader)
             tile.reorder = { [weak self] point, commit in self?.drag(item.provider.id,to:point,commit:commit) }
             tiles.append(tile)
             addSubview(tile)
-            configure(tile)
+            configure(tile, spent: spending[item.provider])
         }
-        let tools = ThemedSurfaceView(frame:NSRect(x:226,y:11,width:140,height:40))
+        let tools: NSView
         if glass {
-            tools.wantsLayer = true
-            tools.layer?.cornerRadius = 9
-            tools.isNavigationSurface = true
-            tools.surfaceColor = Theme.surface
-            addSubview(tools)
-        }
+            let bar = ThemedSurfaceView(frame:NSRect(x:226,y:11,width:140,height:40))
+            tools = bar
+            bar.wantsLayer = true
+            bar.layer?.cornerRadius = 9
+            bar.isNavigationSurface = true
+            bar.surfaceColor = Theme.surface
+            addSubview(bar)
+        } else { tools = self }
         let actions: [(String,String,Selector)] = [
             ("calendar","用量历史",#selector(historyTapped)),
             (dark ? "sun.max" : "moon","切换明暗",#selector(themeTapped)),
@@ -820,7 +825,7 @@ final class QuotaOverview: NSView {
             let top: CGFloat = clay ? (i == 2 ? 16 : total-47) : glass ? 3 : 14
             button.frame = NSRect(x:x,y:top,width:34,height:34)
             if i == 2 { refresh = button }
-            if glass { tools.addSubview(button) } else { addSubview(button) }
+            tools.addSubview(button)
         }
         checkin.frame = NSRect(x:clay ? 20 : 189, y:total-(clay ? 46 : 38), width:171, height:32)
         checkin.isBordered = false
@@ -874,11 +879,9 @@ final class QuotaOverview: NSView {
         super.viewWillMove(toWindow: newWindow)
     }
     @objc private func checkinTapped() { owner?.compact.onCheckin?() }
-    func configure(_ tile: QuotaTile) {
+    func configure(_ tile: QuotaTile, spent: Double? = nil) {
         if let owner {
             let p = tile.item.provider
-            let spent = ["trae","workbuddy","deepseek"].contains(p.id)
-                ? UsageTracker.shared.todaySpent(for:p.id,identity:p.identity) : nil
             tile.configureDetails(cost:owner.overviewCost(for:p),spent:spent)
             tile.statusLink?.removeFromSuperview()
             tile.statusLink = nil

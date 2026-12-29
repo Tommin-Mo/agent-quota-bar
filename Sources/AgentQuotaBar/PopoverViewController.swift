@@ -22,27 +22,27 @@ final class QuotaPopoverViewController: NSViewController {
     var onToggleAppearance: (() -> Void)?
     var onReorder: (([String]) -> Void)?
 
-    private let root = ThemedRootView()
-    private let titleLabel = ThemedLabel(labelWithString: "额度概览")
-    private let subtitleLabel = ThemedLabel(labelWithString: "")
-    private let masthead = ThemedSurfaceView()
-    private let footer = NSStackView()
-    private let pager = NSStackView()
-    private let pageLabel = NSTextField(labelWithString: "")
-    private let previousPage = ThemeButton()
-    private let nextPage = ThemeButton()
+    // The overview shares these actions but only the paged fallback needs the controls.
+    private lazy var root = ThemedRootView()
+    private lazy var titleLabel = ThemedLabel(labelWithString: "额度概览")
+    private lazy var subtitleLabel = ThemedLabel(labelWithString: "")
+    private lazy var masthead = ThemedSurfaceView()
+    private lazy var footer = NSStackView()
+    private lazy var pager = NSStackView()
+    private lazy var pageLabel = NSTextField(labelWithString: "")
+    private lazy var previousPage = ThemeButton()
+    private lazy var nextPage = ThemeButton()
     private var pageIndex = 0
     private var pageAnchor: String?
     var availableHeight: CGFloat = 720 { didSet { if isViewLoaded && !rowsStack.arrangedSubviews.isEmpty { updatePreferredSize() } } }
-    private let rowsStack = NSStackView()
-    private let footerLabel = NSTextField(labelWithString: "")
-    private let headerActions = NSStackView()
+    private lazy var rowsStack = NSStackView()
+    private lazy var footerLabel = NSTextField(labelWithString: "")
+    private lazy var headerActions = NSStackView()
     private var headerInset: NSLayoutConstraint?
-    private let themeButton = HeaderIconButton(symbol: "moon")
-    private let refreshButton = HeaderIconButton(symbol: "arrow.clockwise")
-    private let checkinButton = HeaderIconButton(symbol: "checkmark.circle")
+    private lazy var themeButton = HeaderIconButton(symbol: "moon")
+    private lazy var refreshButton = HeaderIconButton(symbol: "arrow.clockwise")
+    private lazy var checkinButton = HeaderIconButton(symbol: "checkmark.circle")
     private var checkinDone = false
-    private var checkinDetailText = ""
     private var checkinRunning = false
     private var expandedID: String?
     private var lastSnapshot: QuotaSnapshot?
@@ -50,11 +50,11 @@ final class QuotaPopoverViewController: NSViewController {
     private var lastRefreshing = false
     private var lastOffline = false
     private var lastReportedPreferredSize: NSSize = .zero
-    private let spinner = NSProgressIndicator()
+    private lazy var spinner = NSProgressIndicator()
     private var refreshDelay: DispatchWorkItem?
     private var showingRefreshMark = false
     private var panelVisible = false
-    private let headerHint = HeaderHint()
+    private lazy var headerHint = HeaderHint()
     private var draggingRow: ProviderRowView?
     private var dragStart: Int?
     private var lastRowOrderSignature = ""
@@ -140,6 +140,7 @@ final class QuotaPopoverViewController: NSViewController {
         checkinButton.action = #selector(checkinTapped)
         checkinButton.toolTip = "一键签到 Trae / WorkBuddy"
         checkinButton.setIconAccessibilityLabel("一键签到 Trae 和 WorkBuddy")
+        applyCheckinState()
 
         refreshButton.target = self
         refreshButton.action = #selector(refreshTapped)
@@ -294,14 +295,14 @@ final class QuotaPopoverViewController: NSViewController {
 
     func updateCheckin(status: String, detail: String, done: Bool, running: Bool) {
         checkinDone = done
-        checkinDetailText = detail
         checkinRunning = running
-        // 两个都签完就自动隐藏；运行中保留但禁用，避免重复点击。
-        checkinButton.isHidden = done
-        checkinButton.isEnabled = !running
-        // Do not rebuild every provider row here: AppDelegate calls this right
-        // after update(), and a second synchronous rebuild would cancel the
-        // value/expand transitions before the first frame can paint.
+        if isViewLoaded { applyCheckinState() }
+    }
+
+    // State can arrive before the first switch to the paged layout.
+    private func applyCheckinState() {
+        checkinButton.isHidden = checkinDone
+        checkinButton.isEnabled = !checkinRunning
     }
 
     @objc private func checkinTapped() {
@@ -390,11 +391,12 @@ final class QuotaPopoverViewController: NSViewController {
         let style = [String(QuotaStyle.warningPercent), String(QuotaStyle.dangerPercent),
                      QuotaStyle.hex(QuotaStyle.healthyColor), QuotaStyle.hex(QuotaStyle.warningColor),
                      QuotaStyle.hex(QuotaStyle.dangerColor), String(describing: QuotaStyle.creditThresholds.sorted { $0.key < $1.key })]
+        let spending = UsageTracker.shared.spending(for: ordered)
         let renderSignature = ordered.map { provider in
             let checkin = CheckinService.result(for: provider.id, in: service.config)
             let pace = QuotaPace.evaluate(metric: provider.primaryMetric, sampledAt: provider.sampledAt)
             return [provider.id, pace?.status.title ?? "",
-                    checkin, String(UsageTracker.shared.todaySpent(for: provider.id, identity: provider.identity) ?? -1),
+                    checkin, String(spending[provider] ?? -1),
                     resolvedCostText(for: provider) ?? ""].joined(separator: ":")
         }.joined(separator: ";") + "|" + Theme.design.rawValue + "|" + style.joined(separator: ",")
         if !rowsStack.arrangedSubviews.isEmpty, visibleData == renderedProviders, renderSignature == lastRowRenderSignature {
@@ -438,7 +440,7 @@ final class QuotaPopoverViewController: NSViewController {
                     let button = self.rowsStack.arrangedSubviews.compactMap { $0 as? ProviderRowView }.first { $0.providerID == provider.id }?.toggleButton
                     if let button { button.window?.makeFirstResponder(button) }
                 },
-                todaySpent: UsageTracker.shared.todaySpent(for: provider.id, identity: provider.identity),
+                todaySpent: spending[provider],
                 checkinDone: CheckinService.result(for: provider.id, in: service.config) == "已签到",
                 checkinStreak: service.config.int("checkin.workbuddyStreak", default: 0),
                 costText: resolvedCostText(for: provider),

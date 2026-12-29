@@ -38,7 +38,9 @@ final class HistoryStore {
         defer { close(fd) }
 
         let calendar = Calendar.current
-        let today = Self.dayKey(now, calendar: calendar)
+        let formatter = Self.dayFormatter(calendar: calendar)
+        let today = formatter.string(from: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: now).map { formatter.string(from: $0) }
         let keep = Set(Self.dateKeys(days: Self.retentionDays, now: now, calendar: calendar))
         guard let stored = try? load(repair: true) else { return false }
         var entries = stored.filter { keep.contains($0.date) }
@@ -48,10 +50,9 @@ final class HistoryStore {
                 ?? UsageHistoryEntry(date: today, provider: provider.id)
 
             let stamp = provider.sampledAt ?? snapshot.sampledAt ?? snapshot.updatedAt
-            guard let date = FlexibleDateParser.date(from: stamp), Self.dayKey(date) == today,
+            guard let date = FlexibleDateParser.date(from: stamp), formatter.string(from: date) == today,
                   entry.updatedAt.flatMap(FlexibleDateParser.date(from:)).map({ $0 < date }) ?? true else { continue }
             let hadSnapshot = entry.updatedAt != nil
-            let yesterday = calendar.date(byAdding: .day, value: -1, to: now).map { Self.dayKey($0, calendar: calendar) }
             let previousDay = entries.first { $0.provider == provider.id && $0.date == yesterday }
             // 跨天第一帧不能从空基线开始，否则 00:00 到第一次刷新之间的
             // 消耗会被永久吞掉（Codex 最典型：前一天 99%，第二天首帧 0% 记成未使用）。
@@ -277,9 +278,52 @@ final class HistoryStore {
 
     // MARK: - 查询
 
+    struct Month {
+        let start: Date
+        let days: [Date?] // Monday first. Only positions outside the month are nil.
+        var rows: Int { days.count / 7 }
+        let firstAvailable: Date
+        let lastAvailable: Date
+        let previous: Date?
+        let next: Date?
+        let keys: [String]
+    }
+
+    /// The grid spans a whole month. Selection and paging stop at the stored
+    /// range, while trends and the current streak can cross month boundaries.
+    static func month(containing date: Date, now: Date = Date(), calendar: Calendar = .current) -> Month {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let today = gregorian.startOfDay(for: now)
+        let oldest = gregorian.startOfDay(for: gregorian.date(byAdding: .day, value: 1 - retentionDays, to: today)!)
+        let anchor = min(today, max(oldest, date))
+        let interval = gregorian.dateInterval(of: .month, for: anchor)!
+        let leading = (gregorian.component(.weekday, from: interval.start) + 5) % 7
+        let count = gregorian.range(of: .day, in: .month, for: anchor)!.count
+        var days = [Date?](repeating: nil, count: (leading + count + 6) / 7 * 7)
+        for offset in 0..<count {
+            let day = gregorian.date(byAdding: .day, value: offset, to: interval.start)!
+            days[leading + offset] = gregorian.startOfDay(for: day)
+        }
+        let last = gregorian.startOfDay(for: interval.end.addingTimeInterval(-1))
+        return Month(start: interval.start, days: days,
+                     firstAvailable: max(oldest, interval.start), lastAvailable: min(today, last),
+                     previous: interval.start > oldest ? gregorian.startOfDay(for: interval.start.addingTimeInterval(-1)) : nil,
+                     next: interval.end <= today ? interval.end : nil,
+                     keys: dateKeys(days: retentionDays, now: now, calendar: gregorian))
+    }
+
+    func entries(in month: Month) -> [UsageHistoryEntry] {
+        entries(provider: nil, keys: month.keys)
+    }
+
     /// 最近 N 天中某家的记录，从旧到新，缺失日期不补。
     func entries(provider: String? = nil, days: Int = HistoryStore.retentionDays, now: Date = Date()) -> [UsageHistoryEntry] {
-        let keep = Set(Self.dateKeys(days: days, now: now))
+        entries(provider: provider, keys: Self.dateKeys(days: days, now: now))
+    }
+
+    private func entries(provider: String?, keys: [String]) -> [UsageHistoryEntry] {
+        let keep = Set(keys)
         return ((try? load()) ?? [])
             .filter { (provider == nil || $0.provider == provider) && keep.contains($0.date) }
             .sorted { $0.date < $1.date }
@@ -394,18 +438,23 @@ final class HistoryStore {
 
     private static func dateKeys(days: Int, now: Date, calendar: Calendar = .current) -> [String] {
         let today = calendar.startOfDay(for: now)
+        let formatter = dayFormatter(calendar: calendar)
         return (0..<max(1, days)).reversed().compactMap { offset in
             guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            return dayKey(date, calendar: calendar)
+            return formatter.string(from: date)
         }
     }
 
     static func dayKey(_ date: Date, calendar: Calendar = .current) -> String {
+        dayFormatter(calendar: calendar).string(from: date)
+    }
+
+    private static func dayFormatter(calendar: Calendar) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        return formatter
     }
 }

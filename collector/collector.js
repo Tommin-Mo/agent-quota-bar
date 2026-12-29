@@ -260,7 +260,7 @@ function http(url, opts = {}) {
   const { method = 'GET', headers = {}, body = null, timeout = 25 } = opts;
   const proxy = proxyFor(url);
   // 代理优先；代理挂掉/端口没开时再直连，避免换网络后一直超时。
-  const candidates = proxy ? [proxy, null] : [null];
+  const candidates = proxy && !opts.singleAttempt ? [proxy, null] : [proxy];
   const host = new URL(url).hostname;
 
   let firstError = null;
@@ -2151,6 +2151,102 @@ function writeCheckinConfig(results) {
   }
 }
 
+// Independent of the Trae / WorkBuddy completion flag. The event uses Beijing
+// calendar days, including when the laptop travels to a different time zone.
+function doubaoDue(raw, now = Date.now()) {
+  const pref = raw?.checkin?.doubao;
+  const hour = raw?.checkin?.hour ?? 9;
+  const provider = raw?.providers?.doubao;
+  if (pref?.enabled !== true || (pref.revision ?? '') !== (provider?.quotaRevision ?? '') ||
+      !Number.isInteger(hour) || hour < 0 || hour > 23 ||
+      provider?.enabled === false || typeof provider?.cookie !== 'string' ||
+      /[\r\n\0]/.test(provider.cookie) || !doubaoCookie(provider.cookie)) return null;
+  const bj = new Date(now + 8 * 3600000);
+  if (bj.getUTCHours() < hour) return null;
+  const today = bj.toISOString().slice(0, 10);
+  const validDay = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) &&
+    Number.isFinite(Date.parse(d)) && new Date(d).toISOString().startsWith(d);
+  if (!validDay(pref.start) || pref.start > today ||
+      (pref.date !== undefined && (!validDay(pref.date) || pref.date >= today))) return null;
+  return today;
+}
+
+function doubaoDaily(request, stillEnabled, pause) {
+  function read() {
+    const response = request('detail');
+    const body = response?.json;
+    if (response?.status !== 200 || body?.code !== 0 || !Array.isArray(body.data?.tasks)) return null;
+    const tasks = body.data.tasks.filter(t => t?.task_kind === 'daily_signin');
+    if (tasks.length !== 1) return null;
+    const task = tasks[0];
+    const signed = task.daily_checkin?.checked_in_today;
+    if (signed === true && task.task_status === 3) return true;
+    if (signed === false && [1, 2].includes(task.task_status)) return false;
+    return null;
+  }
+  try {
+    const state = read();
+    if (state === true) return 'already';
+    if (state !== false || !stillEnabled()) return 'skipped';
+  } catch { return 'skipped'; }
+  let rejected = false;
+  try {
+    const response = request('claim');
+    rejected = response?.status === 200 && Number.isInteger(response.json?.code) && response.json.code !== 0;
+  } catch { /* A timeout can follow a successful write. Only read from here. */ }
+  pause();
+  try {
+    if (read() === true) return 'confirmed';
+  } catch { /* Don't assume the action succeeded. */ }
+  return rejected ? 'rejected' : 'unconfirmed';
+}
+
+function runScheduledDoubao() {
+  if (!doubaoDue(CONFIG)) return;
+  const readConfig = () => JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+  const save = raw => writeFileAtomic(CONFIG_PATH, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+  try {
+    // Reserve before the network call. A crash or a competing launch must
+    // never send a second claim. Do not hold the file lock across I/O.
+    const reservation = withConfigLock(() => {
+      const raw = readConfig();
+      const day = doubaoDue(raw);
+      if (!day) return null;
+      Object.assign(raw.checkin.doubao, { date: day, state: 'pending' });
+      save(raw);
+      return { day, cookie: raw.providers.doubao.cookie };
+    });
+    if (!reservation) return;
+    const { day, cookie } = reservation;
+    const matches = raw => raw?.checkin?.doubao?.date === day &&
+      raw.checkin.doubao.state === 'pending' && raw.providers?.doubao?.cookie === cookie;
+    const stillEnabled = () => {
+      const raw = readConfig();
+      if (!matches(raw)) return false;
+      delete raw.checkin.doubao.date;
+      return doubaoDue(raw) === day;
+    };
+    const request = action => {
+      const detail = action === 'detail';
+      const route = detail ? 'v3/detail/' : 'landing/checkin';
+      const group = 'pc_incentive_task_mvp_v3';
+      return http('https://www.doubao.com/alice/ug/campaign/' + route + '?aid=497858&language=zh', {
+        method: 'POST', timeout: 12, singleAttempt: true,
+        headers: { Cookie: doubaoCookie(cookie), 'Content-Type': 'application/json',
+          Accept: 'application/json', 'User-Agent': 'AgentQuotaBar/1.0.0' },
+        body: JSON.stringify(detail ? { campaign_group_code: group } : { scene: group }),
+      });
+    };
+    const state = doubaoDaily(request, stillEnabled, () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000));
+    withConfigLock(() => {
+      const raw = readConfig();
+      if (!matches(raw)) return;
+      raw.checkin.doubao.state = state;
+      save(raw);
+    });
+  } catch { /* Fail closed. Do not print cookie, response or config data. */ }
+}
+
 function runCheckin(only, options = {}) {
   const cfgCheckin = CONFIG.checkin || {};
   if (options.scheduled) {
@@ -2191,7 +2287,7 @@ function runCheckin(only, options = {}) {
 
 // ---------------------------------------------------------------- 豆包可用额度
 //
-// 豆包的「天天领额度」接口只需要登录 Cookie，不需要屏幕录制。
+// 可用额度和活动签到独立读取。额度采集不会触发签到。
 // Cookie 由用户在配置页粘贴一次；请求参数按豆包电脑版网页补齐。
 const DOUBAO_QUOTA = 'https://www.doubao.com/alice/commerce/sale/subscription/quota_balance/detail/';
 const DOUBAO_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DoubaoDesktop/2.32.6 Chrome/147.0.7727.149 Safari/537.36';
@@ -2354,10 +2450,10 @@ function main() {
   const onlyArg = process.argv.find((a) => a.startsWith('--only='));
   const only = onlyArg ? onlyArg.slice('--only='.length).split(',').map((s) => s.trim()) : null;
   if (process.argv.includes('--checkin')) {
-    runCheckin(only, {
-      scheduled: process.argv.includes('--scheduled'),
-      writeConfig: process.argv.includes('--write-config'),
-    });
+    const scheduled = process.argv.includes('--scheduled');
+    const writeConfig = process.argv.includes('--write-config');
+    runCheckin(only, { scheduled, writeConfig });
+    if (scheduled && writeConfig && !only) runScheduledDoubao();
     return;
   }
   let candidate;
@@ -2404,6 +2500,8 @@ module.exports = {
   workBuddyStage,
   creditMetric,
   doubaoNumber,
+  doubaoDue,
+  doubaoDaily,
   http,
   buildCurlConfig,
   canRetryAfterCurlFailure,

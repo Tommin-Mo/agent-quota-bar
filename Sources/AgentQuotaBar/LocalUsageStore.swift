@@ -66,7 +66,8 @@ final class LocalUsageStore {
     static let shared = LocalUsageStore()
 
     private let home: URL
-    /// All scanning and cache access happens on this serial queue.
+    /// Serialize scans and archive writes. A preview may read the last atomic
+    /// replacement without waiting for an in-flight rollout scan.
     private let queue = DispatchQueue(label: "AgentQuotaBar.local-usage", qos: .utility)
     // Date → one-way rollout ID → that file's daily totals. A late event in
     // another file must not erase a previously observed, now-rotated rollout.
@@ -92,13 +93,41 @@ final class LocalUsageStore {
 
     // MARK: - Public API
 
-    /// One cancellable read for the entire grid. A superseded scan must never
-    /// publish a partial index, even to the next calendar window.
+    /// Numeric preview only. No source files, database, writer lock or scan queue.
+    /// Missing days stay absent until the live read establishes their state.
+    func archivedSummaries(for days: [String], providers: Set<String>) -> [String: LocalUsageSummary] {
+        // Leave oversized archives to the background reader.
+        guard !days.isEmpty, !providers.isDisjoint(with: ["codex", "opencode"]),
+              let bytes = try? archiveURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              bytes <= 512 * 1024 else { return [:] }
+        let archive = readArchive()
+        var result: [String: LocalUsageSummary] = [:]
+        for day in Set(days).intersection(Self.retainedDays()) {
+            var summary = LocalUsageSummary()
+            if providers.contains("codex"), let files = archive.codex[day] {
+                for row in files.values where row.isValid && row.openCodeTokens == 0 && !row.isEmpty {
+                    summary.add(row)
+                    summary.retainedSources.insert("codex")
+                }
+            }
+            if providers.contains("opencode"), let row = archive.opencode[day],
+               row.isValid, row.openCodeTokens == row.tokens, !row.isEmpty {
+                summary.add(row)
+                summary.retainedSources.insert("opencode")
+            }
+            if !summary.isEmpty && summary.isValid { result[day] = summary }
+        }
+        return result
+    }
+
+    /// Cancel queued work and delivery to closed windows. Once a scan starts,
+    /// finish that fixed snapshot so the next window can reuse its file index.
     func summaries(for days: [String], providers: Set<String>,
                    completion: @escaping ([String: LocalUsageSummary]) -> Void) -> Progress {
         let request = Progress(totalUnitCount: 1)
         queue.async { [self] in
-            let result = compute(days: days, providers: providers, request: request)
+            guard !request.isCancelled else { return }
+            let result = compute(days: days, providers: providers)
             guard !request.isCancelled else { return }
             DispatchQueue.main.async {
                 guard !request.isCancelled else { return }
@@ -129,17 +158,19 @@ final class LocalUsageStore {
 
     // MARK: - Composition (runs on `queue`)
 
-    private func compute(days: [String], providers: Set<String>, request: Progress? = nil) -> [String: LocalUsageSummary] {
-        guard !days.isEmpty, request?.isCancelled != true else { return [:] }
-        let codex = providers.contains("codex") ? buildCodexIndex(now: Date(), request: request) : [:]
-        guard request?.isCancelled != true else { return [:] }
-        let costs = providers.contains("opencode") ? costStore.daily(days: HistoryStore.retentionDays) : []
-        guard request?.isCancelled != true else { return [:] }
+    private static func retainedDays() -> Set<String> {
         let now = Date(), calendar = Calendar.current
         let formatter = DayKeyFormatter(calendar: calendar)
-        let keep = Set((0..<HistoryStore.retentionDays).compactMap { offset in
+        return Set((0..<HistoryStore.retentionDays).compactMap { offset in
             calendar.date(byAdding: .day, value: -offset, to: now).map { formatter.key(for: $0) }
         })
+    }
+
+    private func compute(days: [String], providers: Set<String>) -> [String: LocalUsageSummary] {
+        guard !days.isEmpty else { return [:] }
+        let codex = providers.contains("codex") ? buildCodexIndex(now: Date()) : [:]
+        let costs = providers.contains("opencode") ? costStore.daily(days: HistoryStore.retentionDays) : []
+        let keep = Self.retainedDays()
         // Do not lock during the large rollout scan. Local snapshots are
         // replaced, never accumulated, so reopening a window is idempotent.
         let existing = FileManager.default.fileExists(atPath: archiveURL.path)
@@ -187,7 +218,7 @@ final class LocalUsageStore {
                 result[day]?.retainedSources.insert("opencode")
             }
         }
-        if lock != nil, old != saved, request?.isCancelled != true, let data = try? JSONEncoder().encode(saved) {
+        if lock != nil, old != saved, let data = try? JSONEncoder().encode(saved) {
             try? FileWriteLock.writeAtomically(data, to: archiveURL)
         }
         return result
@@ -202,7 +233,7 @@ final class LocalUsageStore {
         return saved
     }
 
-    private func buildCodexIndex(now: Date, request: Progress?) -> Rollouts {
+    private func buildCodexIndex(now: Date) -> Rollouts {
         var days: Rollouts = [:]
         let calendar = Calendar.current
         let windowStart = calendar.date(byAdding: .day, value: -(HistoryStore.retentionDays + 1),
@@ -221,23 +252,25 @@ final class LocalUsageStore {
         let buffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: 256 * 1024)
         defer { buffer.deallocate() }
         for case let file as URL in walker where file.pathExtension == "jsonl" {
-            if request?.isCancelled == true { return [:] }
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             guard modified >= windowStart else { continue }
             let suffix = file.deletingPathExtension().lastPathComponent.suffix(36)
             let identity = UUID(uuidString: String(suffix))?.uuidString ?? String(file.path.dropFirst(root.path.count))
             let id = Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
             let cached = prior.compactMapValues { $0[id] }
-            guard let rows = scanCodexFile(file, buffer: buffer, cached: cached, formatter: formatter, request: request) else { continue }
+            let scanned = autoreleasepool {
+                scanCodexFile(file, buffer: buffer, cached: cached, formatter: formatter)
+            }
+            guard let rows = scanned else { continue }
             for (day, row) in rows where day >= earliest && day <= latest {
                 if (days[day]?[id]?.tokens ?? -1) < row.tokens { days[day, default: [:]][id] = row }
             }
         }
-        if request?.isCancelled != true { forceScan = false }
+        forceScan = false
         return days
     }
 
-    private func scanCodexFile(_ file: URL, buffer: UnsafeMutableBufferPointer<UInt8>, cached: [String: LocalUsageSummary], formatter: DayKeyFormatter, request: Progress?) -> [String: LocalUsageSummary]? {
+    private func scanCodexFile(_ file: URL, buffer: UnsafeMutableBufferPointer<UInt8>, cached: [String: LocalUsageSummary], formatter: DayKeyFormatter) -> [String: LocalUsageSummary]? {
         guard let handle = try? FileHandle(forReadingFrom: file), let base = buffer.baseAddress else { return nil }
         defer { try? handle.close() }
         let fd = handle.fileDescriptor
@@ -269,9 +302,8 @@ final class LocalUsageStore {
         var matched = false
         // An attachment can occupy tens of MiB on a single line. Scan fixed
         // blocks, retaining only the file offset and a possible marker match.
-        let overlap = max(Self.tokenMarker.count, Self.settingsMarker.count) - 1
+        let overlap = max(Self.tokenMarker.utf8CodeUnitCount, Self.settingsMarker.utf8CodeUnitCount) - 1
         while offset < size {
-            if request?.isCancelled == true { return nil }
             let start = max(row, offset - overlap)
             let count = pread(fd, base, min(buffer.count, size - start), off_t(start))
             guard count > offset - start else { return nil }
@@ -280,11 +312,8 @@ final class LocalUsageStore {
             while i < count {
                 let newline = memchr(base + i, 0x0A, count - i)
                 let end = newline.map { base.distance(to: $0.assumingMemoryBound(to: UInt8.self)) } ?? count
-                // Large base64 blocks contain no JSON keys. memchr avoids two
-                // expensive substring searches through each such block.
-                if !matched, memchr(base + i, 0x22, end - i) != nil {
-                    matched = Self.containsMarker(base + i, length: end - i, marker: Self.tokenMarker)
-                        || Self.containsMarker(base + i, length: end - i, marker: Self.settingsMarker)
+                if !matched {
+                    matched = Self.containsMarker(base + i, length: end - i)
                 }
                 guard newline != nil || offset == size else { break }
                 if matched {
@@ -321,13 +350,26 @@ final class LocalUsageStore {
     }
 
     /// Search the raw line before decoding. JSON object order is not guaranteed.
-    private static let tokenMarker = Array("\"token_count\"".utf8)
-    private static let settingsMarker = Array("\"thread_settings_applied\"".utf8)
-    private static func containsMarker(_ base: UnsafePointer<UInt8>, length: Int, marker: [UInt8]) -> Bool {
-        guard length >= marker.count else { return false }
-        return marker.withUnsafeBufferPointer { needle in
-            memmem(base, length, needle.baseAddress, needle.count) != nil
+    private static let tokenMarker: StaticString = "\"token_count\""
+    private static let settingsMarker: StaticString = "\"thread_settings_applied\""
+    // Both markers begin with a quote and "t". Jump over base64 attachments
+    // once, checking only plausible starts, including in the block overlap.
+    private static func containsMarker(_ base: UnsafePointer<UInt8>, length: Int) -> Bool {
+        let minimum = tokenMarker.utf8CodeUnitCount
+        var offset = 0
+        while length - offset >= minimum,
+              let match = memchr(base + offset, 0x22, length - offset - minimum + 1) {
+            let quote = match.assumingMemoryBound(to: UInt8.self)
+            let start = base.distance(to: quote)
+            offset = start + 1
+            guard quote[1] == tokenMarker.utf8Start[1] else { continue }
+            let marker = quote[2] == tokenMarker.utf8Start[2] ? tokenMarker : settingsMarker
+            if length - start >= marker.utf8CodeUnitCount,
+               memcmp(quote, marker.utf8Start, marker.utf8CodeUnitCount) == 0 {
+                return true
+            }
         }
+        return false
     }
 
     private static func consumeCodexLine(_ line: Data, offset: Int, into days: inout [String: LocalUsageSummary], formatter: DayKeyFormatter, previous: inout (cumulative: Int, usage: NSDictionary)?) {

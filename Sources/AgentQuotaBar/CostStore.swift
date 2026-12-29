@@ -183,7 +183,7 @@ final class CostStore {
 
     private func fetch(days: Int, now: Date) -> CachedSeries {
         let clampedDays = max(1, days)
-        let key = "\(Self.dayKey(now))-\(clampedDays)"
+        let key = "\(Self.dayFormatter().string(from: now))-\(clampedDays)"
         lock.lock()
         if let cached = cache[key], (0..<Self.cacheLifetime).contains(now.timeIntervalSince(cached.createdAt)) {
             lock.unlock()
@@ -302,17 +302,18 @@ final class CostStore {
     private static func dateKeys(days: Int, now: Date) -> [String] {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
+        let formatter = dayFormatter()
         return (0..<days).reversed().compactMap { offset in
             guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            return dayKey(date)
+            return formatter.string(from: date)
         }
     }
 
-    private static func dayKey(_ date: Date) -> String {
+    private static func dayFormatter() -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        return formatter
     }
 
     private static func tableNames(at database: URL) -> Set<String> {

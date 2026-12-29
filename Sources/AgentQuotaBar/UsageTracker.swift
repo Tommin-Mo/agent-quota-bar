@@ -112,6 +112,21 @@ final class UsageTracker {
         save()
     }
 
+    // One consistent disk snapshot for a whole render. The next render still
+    // observes usage written by the background sampler or an account change.
+    struct Spending {
+        fileprivate let amounts: [String: Double]
+        subscript(_ provider: ProviderStatus) -> Double? {
+            amounts[provider.id + ":" + provider.identity]
+        }
+    }
+
+    func spending(for providers: [ProviderStatus]) -> Spending {
+        guard providers.contains(where: { ["trae", "workbuddy", "deepseek"].contains($0.id) }) else { return Spending(amounts: [:]) }
+        reloadState()
+        return Spending(amounts: state.day == Self.dayKey ? (state.spentByIdentity ?? [:]) : [:])
+    }
+
     func todaySpent(for providerID: String, identity: String? = nil) -> Double? {
         reloadState()
         guard state.day == Self.dayKey else { return nil }
@@ -144,9 +159,6 @@ final class UsageTracker {
     }
 
     private static var dayKey: String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        localQuotaDay()
     }
 }

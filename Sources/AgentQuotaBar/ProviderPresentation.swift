@@ -162,7 +162,7 @@ extension ProviderStatus {
 
     var subscriptionDateText: String? {
         guard let raw = subscriptionUntil, let date = ISO8601DateFormatter.flexible.date(from:raw)
-                ?? ISO8601DateFormatter().date(from:raw) else { return nil }
+                ?? ISO8601DateFormatter.internet.date(from:raw) else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier:"zh_CN")
         formatter.dateFormat = "M/d"
