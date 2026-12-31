@@ -107,11 +107,26 @@ pub fn load_config(path: &Path) -> ServiceResult {
         cfg["menuBarIconScaleFactor"] = json!(1.0);
         changed = true;
     }
-    // Retire only pre-independent results. Never clear checkin.doubao.date/state.
-    if !string(&cfg["checkin"]["results"]["doubao"]).is_empty() {
-        checkin::keep_doubao_reservation(&mut cfg, Utc::now().timestamp());
-        cfg["checkin"]["results"]["doubao"] = json!("");
+    // Retire the opt-in without deleting a past receipt or touching the quota account.
+    if checkin::doubao_only_receipt(&cfg["checkin"]) {
+        cfg["checkin"]["lastDate"] = json!("");
         changed = true;
+    }
+    if let Some(checkin) = cfg.get_mut("checkin").and_then(Value::as_object_mut) {
+        if let Some(prefs) = checkin.get_mut("doubao").and_then(Value::as_object_mut) {
+            for key in ["enabled", "start", "revision"] {
+                changed |= prefs.remove(key).is_some();
+            }
+            if prefs.is_empty() {
+                checkin.remove("doubao");
+                changed = true;
+            }
+        }
+        for key in ["results", "resultOwners", "claimDates"] {
+            if let Some(map) = checkin.get_mut(key).and_then(Value::as_object_mut) {
+                changed |= map.remove("doubao").is_some();
+            }
+        }
     }
     for key in ["lastDetail", "lastSummary"] {
         let old = text(&cfg["checkin"], key);
@@ -200,8 +215,7 @@ fn validate_field(path: &str, v: &Value) -> bool {
         | "style.customColors.warningColor"
         | "style.customColors.dangerColor"
         | "notifications.enabled"
-        | "checkin.auto"
-        | "checkin.doubao.enabled" => v.is_boolean(),
+        | "checkin.auto" => v.is_boolean(),
         "style.thresholds.trae" | "style.thresholds.workbuddy" | "style.thresholds.deepseek" => {
             within(0.0, 100000.0)
         }
@@ -278,23 +292,6 @@ pub fn validate_settings(cfg: &Value, changes: &Value) -> ServiceResult {
     }
     for id in changed {
         result["providers"][id]["quotaRevision"] = json!(Uuid::new_v4().to_string());
-        if id == "doubao" && read(cfg, "checkin.doubao.enabled") == true {
-            set(&mut result, "checkin.doubao.enabled", json!(false))?;
-        }
-    }
-    if patch.contains_key("checkin.doubao.enabled") && patch["checkin.doubao.enabled"] == true {
-        let db = &result["providers"]["doubao"];
-        if db["enabled"] == false || !checkin::valid_cookie(&db["cookie"]) {
-            return Err("请先配置豆包登录态".into());
-        }
-        let revision = json!(text(db, "quotaRevision"));
-        set(&mut result, "checkin.doubao.enabled", json!(true))?;
-        set(
-            &mut result,
-            "checkin.doubao.start",
-            json!(beijing_day(Utc::now().timestamp() + 86400)),
-        )?;
-        set(&mut result, "checkin.doubao.revision", revision)?;
     }
     if patch.contains_key("style.warningPercent") || patch.contains_key("style.dangerPercent") {
         let (w, d) = thresholds(&result);
@@ -316,12 +313,9 @@ pub fn validate_settings(cfg: &Value, changes: &Value) -> ServiceResult {
 pub fn save_config(path: &Path, base: &Value, changes: &Value) -> ServiceResult {
     transact(path, |disk| {
         for key in changes.as_object().ok_or("配置变更无效")?.keys() {
-            let provider = if key == "checkin.doubao.enabled" {
-                Some("doubao")
-            } else {
-                key.strip_prefix("providers.")
-                    .and_then(|k| k.split('.').next())
-            };
+            let provider = key
+                .strip_prefix("providers.")
+                .and_then(|k| k.split('.').next());
             if let Some(id) = provider {
                 if base["providers"][id] != disk["providers"][id] {
                     return Err("账户配置已更新，请重试".into());
@@ -389,16 +383,17 @@ pub fn adopt_legacy_clients(path: &Path, providers: &str) -> ServiceResult {
 mod migration_tests {
     use super::*;
     #[test]
-    fn retire_only_obsolete_browser_selectors_without_touching_connections_or_claims() {
+    fn retire_obsolete_preferences_without_touching_connections_or_receipts() {
         let path = tempfile::tempdir().unwrap();
         let file = path.path().join("config.json");
         let mut wanted = default_config();
         wanted["providers"]["opencode"]["cookie"] = json!("fixture");
         wanted["providers"]["workbuddy"]["clientMode"] = json!("installed");
-        wanted["checkin"]["doubao"] = json!({"enabled":true,"state":"pending","date":"2026-12-29"});
+        wanted["checkin"]["doubao"] = json!({"state":"pending","date":"2026-12-29"});
         wanted["menuBarIconScaleBaseline"] = json!(1.43);
         wanted["custom"] = json!({"autoCookie":true});
         let mut legacy = wanted.clone();
+        legacy["checkin"]["doubao"]["enabled"] = json!(true);
         legacy["chromeCookies"] = json!({"profile":"Default"});
         legacy["panelWindow"] = json!({"opencode":"weekly"});
         for id in ["opencode", "workbuddy"] {

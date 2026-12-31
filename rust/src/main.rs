@@ -10,7 +10,7 @@ mod qa;
 mod runtime;
 mod settings;
 mod view;
-pub const BUILD: &str = "84";
+pub const BUILD: &str = "87";
 fn main() {
     // The launch environment sets allocator policy for this process only.
     std::env::remove_var("MallocSpaceEfficient");

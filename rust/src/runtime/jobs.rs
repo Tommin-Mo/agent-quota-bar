@@ -147,6 +147,11 @@ fn calendar_key() -> (chrono::NaiveDate, i32) {
     let t = Local::now();
     (t.date_naive(), t.offset().local_minus_utc())
 }
+fn follows_service(cfg: &Value, id: &str) -> bool {
+    cfg["menuBarMode"] == "auto"
+        && cfg["providers"][id]["enabled"] != false
+        && !settings::is_hidden(cfg, id)
+}
 fn configured(cfg: &Value) -> bool {
     cfg["checkin"]["auto"] == true
 }
@@ -252,14 +257,14 @@ impl App {
                 }
                 let mut out = core::startup(&p.home, &p.config)?;
                 let cfg = services::effective_config(&out["config"]);
-                let opencode = if cfg["providers"]["opencode"]["enabled"] != false
-                    && !settings::is_hidden(&cfg, "opencode")
-                {
-                    aqb_local_mac::latest_opencode_ms(&p.home)
-                } else {
-                    None
-                };
+                let opencode = follows_service(&cfg, "opencode")
+                    .then(|| aqb_local_mac::latest_opencode_ms(&p.home))
+                    .flatten();
                 out["activity"] = services::prepare_activity(&out["history"], opencode, now());
+                if follows_service(&cfg, "codex") {
+                    out["activity"]["codex"] =
+                        json!(aqb_local_mac::latest_codex_ms(&p.home).map(|ms| ms / 1000));
+                }
                 out["registered"] = json!(p.installed());
                 if p.installed() && aqb_system::install_agents(&p.home, &p.config).is_err() {
                     out["agentError"] = json!(true);
@@ -324,6 +329,7 @@ impl App {
         if self.paths.preview {
             self.publish();
         } else {
+            self.selector.set_frontmost(self.frontmost_service());
             let menu = self
                 .selector
                 .select_startup(&self.cfg, &self.snapshot, &v["activity"], now);
@@ -360,7 +366,27 @@ impl App {
         self.cfg = services::effective_config(&raw);
         self.raw = raw;
     }
+    fn frontmost_service(&self) -> Option<String> {
+        if self.paths.preview || self.cfg["menuBarMode"] != "auto" {
+            return None;
+        }
+        aqb_local_mac::frontmost_provider().filter(|id| follows_service(&self.cfg, id))
+    }
+    pub(super) fn foreground_changed(&mut self) {
+        if self.exiting || self.supervisor.sleeping || !self.supervisor.ready {
+            return;
+        }
+        // Ignore unrelated apps, including our own panels. Recheck the
+        // frontmost bundle on the main queue in case notifications raced.
+        if let Some(id) = self.frontmost_service() {
+            self.publish_for(Some(id));
+        }
+    }
     pub(super) fn publish(&mut self) {
+        self.publish_for(self.frontmost_service());
+    }
+    fn publish_for(&mut self, frontmost: Option<String>) {
+        self.selector.set_frontmost(frontmost);
         let p = self.selector.select(&self.cfg, &self.snapshot, now());
         self.apply_menu(p)
     }
@@ -448,6 +474,7 @@ impl App {
     pub(super) fn awake(&mut self) {
         self.supervisor.sleeping = false;
         if !self.paths.preview && self.supervisor.ready {
+            self.foreground_changed();
             let n = now();
             self.supervisor.check_at = if due(&self.cfg, n) {
                 n
@@ -750,7 +777,7 @@ impl App {
     }
     pub(super) fn history_closed(&mut self) {
         self.ledger.page = 0;
-        self.ledger.selected = None;
+        self.ledger.choose(&Action::Today);
         if !self.paths.preview && self.supervisor.ready {
             if self.supervisor.last_scan.is_some() {
                 self.supervisor.read_at = scan_deadline(self.supervisor.last_scan, now(), false);

@@ -94,6 +94,26 @@ pub fn run(mtm: MainThreadMarker, paths: &crate::entry::Paths, dir: &Path) -> st
                 dir,
                 &format!("history-{name}"),
             )?;
+            for (offset, label) in [(1, "yesterday"), (2, "prior")] {
+                board.selected =
+                    Some(chrono::Local::now().date_naive() - chrono::Duration::days(offset));
+                grab(
+                    mtm,
+                    Pane::History,
+                    board.scene(t, w, h),
+                    dir,
+                    &format!("history-{label}-{name}"),
+                )?;
+            }
+            board.detail = "codex".into();
+            grab(
+                mtm,
+                Pane::Details,
+                board.details(t),
+                dir,
+                &format!("info-codex-{name}"),
+            )?;
+            board.selected = None;
             if style == Style::Forest {
                 for id in [
                     "catalog",
@@ -137,7 +157,7 @@ pub fn run(mtm: MainThreadMarker, paths: &crate::entry::Paths, dir: &Path) -> st
                     dir,
                     &format!("history-small-{name}"),
                 )?;
-                for detail in ["#levels", "workbuddy", ""] {
+                for detail in ["workbuddy", ""] {
                     board.detail = detail.into();
                     grab(
                         mtm,

@@ -40,11 +40,8 @@ define_class!(
         }
         #[unsafe(method(windowDidResignKey:))]
         fn blur(&self,_:&NSNotification){
-            if self.ivars().pane==Pane::Quota{
-                let id=self.ivars().serial;
-                post(move|app|{
-                    if app.is_window(Pane::Quota,id)&&!app.windows[&Pane::Quota].window.isKeyWindow(){app.close(Pane::Quota)}
-                });
+            if self.ivars().pane==Pane::Details {
+                dismiss_on_blur(Pane::Details,self.ivars().serial);
             }
         }
         #[unsafe(method(windowDidResize:))]
@@ -62,39 +59,110 @@ define_class!(
         fn cancel(&self,_:Option<&objc2::runtime::AnyObject>){emit(self.ivars().pane,Action::Escape);}
         #[unsafe(method(performKeyEquivalent:))]
         fn shortcut(&self,e:&NSEvent)->bool{
-            let pane=self.ivars().pane;
-            let mods=e.modifierFlags();
-            let key=e.charactersIgnoringModifiers().map(|s|s.to_string()).unwrap_or_default();
-            if e.keyCode()==53 && self.contentView().and_then(|v|v.downcast::<Canvas>().ok()).is_some_and(|c|c.cancel_drag()) {return objc2::runtime::Bool::YES}
-            if e.keyCode()==53 && pane==Pane::Quota {emit(pane, Action::Escape); return objc2::runtime::Bool::YES}
-            if mods.contains(NSEventModifierFlags::Command){
-                let a=match key.as_str(){
-                    "1"|"2"|"3"|"4"|"5" if pane==Pane::Settings=>Some(Action::Settings(usize::from(key.as_bytes()[0]-b'1'))),
-                    ","=>Some(Action::Show(Pane::Settings)),
-                    "r" if pane!=Pane::Accounts=>Some(Action::Refresh(None)),
-                    "h" if pane==Pane::Quota=>Some(Action::Show(Pane::History)),
-                    "w"=>Some(Action::Close),"q"=>Some(Action::Quit),_=>None
-                };
-                if let Some(a)=a{
-                    if pane!=Pane::Settings || crate::native::finish_number_edit(self) {
-                        emit(pane,a);
-                    }
-                    return objc2::runtime::Bool::YES
-                }
-            }
-            if pane==Pane::History{
-                let action=match e.keyCode(){
-                    123=>Some(Action::ShiftDay(-1)),124=>Some(Action::ShiftDay(1)),
-                    125=>Some(Action::ShiftDay(7)),126=>Some(Action::ShiftDay(-7)),
-                    116=>Some(Action::ShiftMonth(-1)),121=>Some(Action::ShiftMonth(1)),115=>Some(Action::Today),_=>None
-                };
-                if let Some(a)=action{emit(pane,a);return objc2::runtime::Bool::YES}
-            }
+            if handle_key(self,self.ivars().pane,e){return objc2::runtime::Bool::YES}
             // SAFETY: allow standard key equivalents (including text editing) to propagate.
             unsafe{msg_send![super(self),performKeyEquivalent:e]}
         }
     }
 );
+
+fn handle_key(window: &NSWindow, pane: Pane, e: &NSEvent) -> bool {
+    let mods = e.modifierFlags();
+    let key = e
+        .charactersIgnoringModifiers()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    if e.keyCode() == 53
+        && window
+            .contentView()
+            .and_then(|v| v.downcast::<Canvas>().ok())
+            .is_some_and(|c| c.cancel_drag())
+    {
+        return true;
+    }
+    if e.keyCode() == 53 && matches!(pane, Pane::Quota | Pane::Details) {
+        emit(pane, Action::Escape);
+        return true;
+    }
+    if mods.contains(NSEventModifierFlags::Command) {
+        let a = match key.as_str() {
+            "1" | "2" | "3" | "4" | "5" if pane == Pane::Settings => {
+                Some(Action::Settings(usize::from(key.as_bytes()[0] - b'1')))
+            }
+            "," => Some(Action::Show(Pane::Settings)),
+            "r" if pane != Pane::Accounts => Some(Action::Refresh(None)),
+            "h" if pane == Pane::Quota => Some(Action::Show(Pane::History)),
+            "w" => Some(Action::Close),
+            "q" => Some(Action::Quit),
+            _ => None,
+        };
+        if let Some(a) = a {
+            if pane != Pane::Settings || crate::native::finish_number_edit(window) {
+                emit(pane, a);
+            }
+            return true;
+        }
+    }
+    if pane == Pane::History {
+        let action = match e.keyCode() {
+            123 => Some(Action::ShiftDay(-1)),
+            124 => Some(Action::ShiftDay(1)),
+            125 => Some(Action::ShiftDay(7)),
+            126 => Some(Action::ShiftDay(-7)),
+            116 => Some(Action::ShiftMonth(-1)),
+            121 => Some(Action::ShiftMonth(1)),
+            115 => Some(Action::Today),
+            _ => None,
+        };
+        if let Some(a) = action {
+            emit(pane, a);
+            return true;
+        }
+    }
+    false
+}
+
+// Resigning key can happen during AppKit event tracking. Only dismiss the
+// same, still inactive presentation after the current event has finished.
+fn dismiss_on_blur(pane: Pane, id: u64) {
+    post(move |app| {
+        if app.is_window(pane, id) && !app.windows[&pane].window.isKeyWindow() {
+            app.close(pane)
+        }
+    });
+}
+
+// A nonactivating NSPanel can receive keys without activating the whole app.
+// Other windows (including editors) remain normal NSWindows.
+define_class!(
+    #[unsafe(super=NSPanel)]
+    #[thread_kind=MainThreadOnly]
+    #[ivars=u64]
+    struct QuotaPanel;
+    unsafe impl NSObjectProtocol for QuotaPanel{}
+    unsafe impl NSWindowDelegate for QuotaPanel{
+        #[unsafe(method(windowDidResignKey:))]
+        fn blur(&self,_:&NSNotification){dismiss_on_blur(Pane::Quota,*self.ivars());}
+        #[unsafe(method(windowWillClose:))]
+        fn closing(&self,_:&NSNotification){
+            let id=*self.ivars();
+            post(move|a|a.dismissed(Pane::Quota,id));
+        }
+    }
+    impl QuotaPanel{
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_focus(&self)->bool{true}
+        #[unsafe(method(cancelOperation:))]
+        fn cancel(&self,_:Option<&objc2::runtime::AnyObject>){emit(Pane::Quota,Action::Escape);}
+        #[unsafe(method(performKeyEquivalent:))]
+        fn shortcut(&self,e:&NSEvent)->bool{
+            if handle_key(self,Pane::Quota,e){return objc2::runtime::Bool::YES}
+            // SAFETY: propagate remaining shortcuts to NSPanel.
+            unsafe{msg_send![super(self),performKeyEquivalent:e]}
+        }
+    }
+);
+
 fn animate(layer: &CALayer, key: &str, from: f64, to: f64, duration: f64) {
     let a = CABasicAnimation::animationWithKeyPath(Some(&ns(key)));
     let curve = CAMediaTimingFunction::functionWithControlPoints(0.16, 1., 0.3, 1.);
@@ -126,7 +194,8 @@ fn enter(view: &NSView, mode: Motion) {
     }
 }
 pub(super) struct Shell {
-    pub(super) window: Retained<Window>,
+    pub(super) window: Retained<NSWindow>,
+    pane: Pane,
     pub(super) canvas: Retained<Canvas>,
     pub(super) serial: u64,
     pub(super) size: NSSize,
@@ -165,7 +234,9 @@ impl Shell {
     ) -> Self {
         let quota = pane == Pane::Quota;
         let style = if quota {
-            NSWindowStyleMask::Borderless
+            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel
+        } else if pane == Pane::Details {
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable
         } else {
             let mut s = NSWindowStyleMask::Titled
                 | NSWindowStyleMask::Closable
@@ -177,14 +248,24 @@ impl Shell {
         };
         let size = NSSize::new(scene.width, scene.height);
         let r = NSRect::new(NSPoint::default(), size);
-        let w = Window::alloc(mtm).set_ivars(Identity { pane, serial });
-        // SAFETY: NSWindow is fully initialized before delegation. Retained is the sole owner.
-        let window: Retained<Window> = unsafe {
-            let w: Retained<Window> = msg_send![super(w),initWithContentRect:r,styleMask:style,backing:NSBackingStoreType::Buffered,defer:false];
-            w.setReleasedWhenClosed(false);
-            w
+        // SAFETY: each subclass is fully initialized before delegation.
+        // Retained owns the balanced release when the shell is dropped.
+        let window: Retained<NSWindow> = unsafe {
+            if quota {
+                let p = QuotaPanel::alloc(mtm).set_ivars(serial);
+                let p: Retained<QuotaPanel> = msg_send![super(p),initWithContentRect:r,styleMask:style,backing:NSBackingStoreType::Buffered,defer:false];
+                p.setReleasedWhenClosed(false);
+                p.setDelegate(Some(ProtocolObject::from_ref(&*p)));
+                p.setHidesOnDeactivate(false);
+                Retained::into_super(Retained::into_super(p))
+            } else {
+                let w = Window::alloc(mtm).set_ivars(Identity { pane, serial });
+                let w: Retained<Window> = msg_send![super(w),initWithContentRect:r,styleMask:style,backing:NSBackingStoreType::Buffered,defer:false];
+                w.setReleasedWhenClosed(false);
+                w.setDelegate(Some(ProtocolObject::from_ref(&*w)));
+                Retained::into_super(w)
+            }
         };
-        window.setDelegate(Some(ProtocolObject::from_ref(&*window)));
         window.setTitle(&ns(pane.title()));
         if pane == Pane::History {
             window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
@@ -214,6 +295,7 @@ impl Shell {
         let canvas = Canvas::new(mtm, pane, scene);
         let mut shell = Self {
             window,
+            pane,
             canvas,
             serial,
             size,
@@ -225,7 +307,7 @@ impl Shell {
     }
     fn attach(&mut self, anchor: NSPoint, motion: Motion) {
         let w = &self.window;
-        let quota = w.ivars().pane == Pane::Quota;
+        let quota = self.pane == Pane::Quota;
         let (width, height) = (self.size.width, self.size.height);
         let theme = self.canvas.theme();
         let before = w.frame();
@@ -250,7 +332,7 @@ impl Shell {
                 layer.setMasksToBounds(true);
             }
         }
-        if w.ivars().pane != Pane::History || !w.isVisible() {
+        if self.pane != Pane::History || !w.isVisible() {
             w.setContentSize(self.size);
         }
         if quota {
@@ -348,7 +430,7 @@ impl Shell {
                         )
                     }
                     _ => (
-                        match self.window.ivars().pane {
+                        match self.pane {
                             Pane::Settings | Pane::History => 65.,
                             Pane::Quota => 55.,
                             _ => 0.,
@@ -416,10 +498,24 @@ impl Shell {
         }
         self.effect.as_ref().map(|_| self.motion_ticket)
     }
+    pub(super) fn center_over(&self, parent: &NSWindow) {
+        let f = parent.frame();
+        let mut target = self.window.frame();
+        target.origin = NSPoint::new(
+            f.origin.x + (f.size.width - target.size.width) * 0.5,
+            f.origin.y + (f.size.height - target.size.height) * 0.5,
+        );
+        let fit = self
+            .window
+            .constrainFrameRect_toScreen(target, parent.screen().as_deref());
+        self.window.setFrame_display(fit, false);
+    }
     pub(super) fn activate(&self) {
-        let app = NSApplication::sharedApplication(self.window.mtm());
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+        if self.pane != Pane::Quota {
+            let app = NSApplication::sharedApplication(self.window.mtm());
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
         if self.window.isMiniaturized() {
             self.window.deminiaturize(None);
         }

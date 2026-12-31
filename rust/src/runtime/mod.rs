@@ -200,6 +200,11 @@ impl App {
         self.serial = self.serial.wrapping_add(1);
         let scene = self.scene(pane);
         let shell = Shell::create(self.mtm, pane, self.serial, scene, self.bar.location());
+        if pane == Pane::Details {
+            if let Some(history) = self.windows.get(&Pane::History) {
+                shell.center_over(&history.window);
+            }
+        }
         self.windows.insert(pane, shell);
         self.windows[&pane].activate();
         match pane {
@@ -270,6 +275,7 @@ impl App {
         self.windows.remove(&pane);
         match pane {
             Pane::Accounts => self.accounts = None,
+            Pane::Details => self.ledger.detail.clear(),
             Pane::Settings => {
                 // Accounts is also a top-level window opened from the menu.
                 // Closing preferences must not discard an independent draft.
@@ -282,7 +288,6 @@ impl App {
             }
             Pane::History => {
                 self.close(Pane::Details);
-                self.ledger.detail.clear();
                 self.history_closed();
             }
             Pane::Quota => {
@@ -425,6 +430,8 @@ define_class!(
         fn sleeping(&self,_:&NSNotification){post(App::sleeping);}
         #[unsafe(method(awake:))]
         fn awake(&self,_:&NSNotification){post(App::awake);}
+        #[unsafe(method(frontChanged:))]
+        fn front_changed(&self,_:&NSNotification){post(App::foreground_changed);}
         #[unsafe(method(calendarChanged:))]
         fn calendar_changed(&self,_:&NSNotification){post(App::calendar_changed);}
         #[unsafe(method(displayChanged:))]
@@ -437,6 +444,10 @@ impl Delegate {
         unsafe {
             let nc = NSWorkspace::sharedWorkspace().notificationCenter();
             for (name, sel) in [
+                (
+                    NSWorkspaceDidActivateApplicationNotification,
+                    sel!(frontChanged:),
+                ),
                 (NSWorkspaceDidWakeNotification, sel!(awake:)),
                 (NSWorkspaceWillSleepNotification, sel!(sleeping:)),
                 (

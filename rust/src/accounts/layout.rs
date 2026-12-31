@@ -180,7 +180,7 @@ fn about(id: &str, mode: &str) -> &'static str {
         ("workbuddy", "cookie") => "Cookie 可查询积分，自动签到需要访问令牌。",
         ("workbuddy", _) => "使用访问令牌查询积分并支持签到。",
         ("trae", _) => "请使用与所选版本对应的凭据。",
-        ("doubao", _) => "更新登录凭据后，需要重新开启自动签到。",
+        ("doubao", _) => "仅用于查询豆包工作额度。",
         _ => "",
     }
 }
@@ -256,7 +256,7 @@ impl Accounts {
             "",
         );
         let title = if db {
-            "移除后将停止自动签到".to_owned()
+            "移除后将停止通过网页查询额度".to_owned()
         } else {
             let stored = aqb_services::accounts(cfg, id);
             let rows = list(&stored);
@@ -270,7 +270,7 @@ impl Accounts {
         c.caption(
             rect(M, 109., INNER, 22.),
             if db {
-                "可继续使用客户端读取额度。历史记录保留。"
+                "保留历史记录。授权后可读取客户端侧栏的额度。"
             } else {
                 "将从此应用删除保存的凭据。历史记录和服务端账户保留。"
             },
@@ -608,15 +608,8 @@ impl Accounts {
         heading(c, "doubao", "豆包工作", "cookie");
         c.card(rect(M, 71., INNER, 156.));
         for (i, (title, description)) in [
-            (
-                "网页登录",
-                if stored {
-                    "更新凭据需重新开启签到"
-                } else {
-                    "支持查看额度与自动签到"
-                },
-            ),
-            ("客户端读取", "只读取可见窗口内的额度，不支持签到"),
+            ("网页登录", "直接查询余额、套餐和赠送额度"),
+            ("客户端读取", "从可见的豆包侧栏读取可用额度"),
         ]
         .into_iter()
         .enumerate()

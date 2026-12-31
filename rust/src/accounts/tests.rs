@@ -80,7 +80,7 @@ fn account_controls_match_settings_switches_without_resizing_hit_areas() {
                 }.scene(theme, &cfg, &Value::Null, 0);
                 for (scene, action, hit) in [
                     (&account, op("cost"), rect(514., 169.5, 44., 29.)),
-                    (&settings, Action::LoginItem, rect(702., 495., 42., 32.)),
+                    (&settings, Action::LoginItem, rect(702., 417., 42., 32.)),
                 ] {
                     let target = scene.targets.iter().find(|b| b.action == action).unwrap();
                     assert_eq!(target.kind, Native::Toggle(on));
@@ -670,11 +670,21 @@ fn changing_trae_region_requires_fresh_credentials() {
 }
 
 #[test]
-fn doubao_replacing_or_removing_credentials_revokes_scheduled_claims() {
-    let cfg = json!({"providers":{"doubao":{"cookie":"private-previous"}},"checkin":{"doubao":{"enabled":true}}});
+fn doubao_quota_edits_leave_all_checkin_receipts_intact() {
+    let cfg = json!({"providers":{"doubao":{"cookie":"private-previous"}},"checkin":{"doubao":{"state":"rejected","date":"2026-12-30"},"results":{"trae":"ok","workbuddy":"ok"}}});
     let mut a = Accounts::new("doubao");
+    let no_claim_text = |a: &Accounts, cfg: &Value| {
+        let scene = card_scene(a, cfg);
+        assert!(!scene
+            .paint
+            .iter()
+            .any(|p| matches!(p,Paint::Text(_,s,..) if s.contains("签到"))));
+    };
+    no_claim_text(&a, &aqb_services::default_config());
+    no_claim_text(&a, &cfg);
     inspect(&a, &cfg);
     click(&mut a, Action::Add, &cfg);
+    no_claim_text(&a, &cfg);
     assert!(matches!(
         take(
             &mut a,
@@ -688,13 +698,21 @@ fn doubao_replacing_or_removing_credentials_revokes_scheduled_claims() {
         panic!()
     };
     let next = aqb_services::validate_settings(&cfg, &op1["changes"]).unwrap();
-    assert_eq!(next["checkin"]["doubao"]["enabled"], false);
+    assert_eq!(next["checkin"], cfg["checkin"]);
+    assert_ne!(
+        next["providers"]["doubao"]["quotaRevision"],
+        cfg["providers"]["doubao"]["quotaRevision"]
+    );
     a.written(true, "");
     click(&mut a, Action::Remove("default".into()), &next);
+    no_claim_text(&a, &next);
     let Effect::Write(del) = click(&mut a, op("delete"), &next) else {
         panic!()
     };
     assert_eq!(del["changes"]["providers.doubao.cookie"], "");
+    let removed = aqb_services::validate_settings(&next, &del["changes"]).unwrap();
+    assert_eq!(removed["checkin"], cfg["checkin"]);
+    assert!(aqb_services::needs_doubao_reader(&removed));
 }
 #[test]
 fn opt_in_and_account_pagination() {

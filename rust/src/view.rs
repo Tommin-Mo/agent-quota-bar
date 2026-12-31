@@ -79,7 +79,7 @@ impl Color {
             .flatten()
             .map(Self)
     }
-    pub fn contrast(self) -> Self {
+    fn luminance(self) -> f64 {
         let f = |v: u32| {
             let x = (v & 255) as f64 / 255.;
             if x <= 0.04045 {
@@ -88,7 +88,10 @@ impl Color {
                 ((x + 0.055) / 1.055).powf(2.4)
             }
         };
-        if f(self.0 >> 16) * 0.2126 + f(self.0 >> 8) * 0.7152 + f(self.0) * 0.0722 > 0.21 {
+        f(self.0 >> 16) * 0.2126 + f(self.0 >> 8) * 0.7152 + f(self.0) * 0.0722
+    }
+    pub fn contrast(self) -> Self {
+        if self.luminance() > 0.21 {
             Self(0x101c1b)
         } else {
             Self(0xffffff)
@@ -186,39 +189,49 @@ impl Theme {
         let colors = match (style, dark) {
             (Style::Forest, false) => [
                 0xf8fbfa, 0xffffff, 0x152f2c, 0x516a65, 0xdde9e5, 0x086b5d, 0xdff1ed, 0xa74a08,
-                0xb82f37, 0xf0f0e9, 0xcce7e2, 0x87bdb4,
+                0xb82f37,
             ],
             (Style::Forest, true) => [
                 0x0e2420, 0x192f2a, 0xeff8ef, 0xafc6b9, 0x304c43, 0x9ad9b1, 0x274c42, 0xf5b544,
-                0xff8787, 0x28332f, 0x244a43, 0x347562,
+                0xff8787,
             ],
             (Style::Ink, false) => [
                 0xf8f7f0, 0xfffef7, 0x1d3632, 0x50655b, 0xd6ded4, 0x20634f, 0xe6ede1, 0xa34c0d,
-                0xa2372f, 0xeeeee7, 0xcdded0, 0x87b7a6,
+                0xa2372f,
             ],
             (Style::Ink, true) => [
                 0x13232a, 0x21363f, 0xf1ebd9, 0xb1c7c5, 0x38535a, 0xaad5cb, 0x2c4d50, 0xf6be76,
-                0xff8f7b, 0x303d42, 0x325351, 0x497772,
+                0xff8f7b,
             ],
             (Style::Glass, false) => [
                 0xf4f6fa, 0xffffff, 0x1a2240, 0x566078, 0xdfe3ef, 0x454fc2, 0xe8edff, 0x995300,
-                0xba2548, 0xecf0f5, 0xd1e6fc, 0x9fc3ec,
+                0xba2548,
             ],
             (Style::Glass, true) => [
                 0x18191d, 0x24252a, 0xf5f5f7, 0xb7bac4, 0x38393f, 0xadaeff, 0x303953, 0xf7bd69,
-                0xff8da0, 0x2c343f, 0x304867, 0x446183,
+                0xff8da0,
             ],
             (Style::Clay, false) => [
                 0xf9f8f4, 0xfffefa, 0x27231e, 0x70675f, 0xe2ddd4, 0x9b4932, 0xf6e6dc, 0x8e5d12,
-                0x9d2935, 0xefede5, 0xf5d9c8, 0xe9ae90,
+                0x9d2935,
             ],
             (Style::Clay, true) => [
                 0x201e1b, 0x302c27, 0xfaf6ec, 0xc5bbae, 0x423e38, 0xe9a185, 0x4b332b, 0xebc278,
-                0xf09091, 0x302f2b, 0x563e32, 0x785741,
+                0xf09091,
             ],
         };
-        let [paper, surface, ink, muted, line, accent, wash, amber, red, idle, light, medium] =
-            colors.map(Color);
+        let [paper, surface, ink, muted, line, accent, wash, amber, red] = colors.map(Color);
+        // Low to high usage. Keep each ramp ordered by luminance, including in grayscale.
+        let heat = match (style, dark) {
+            (Style::Forest, false) => [0xc9ebe6, 0x82cdc2, 0x32a89b, 0x00796e, 0x005249],
+            (Style::Forest, true) => [0x295342, 0x2b785d, 0x4fa886, 0x81ceae, 0xb9eed6],
+            (Style::Ink, false) => [0xd7e8de, 0xa5c6b3, 0x6da185, 0x48735c, 0x2d4d3c],
+            (Style::Ink, true) => [0x344f4a, 0x477269, 0x68a296, 0x93c8bc, 0xc4e9e1],
+            (Style::Glass, false) => [0xd8e2ff, 0xa8bbf3, 0x748ee5, 0x465ec4, 0x283895],
+            (Style::Glass, true) => [0x3e466e, 0x5762a3, 0x7c8beb, 0xa7b6ff, 0xd5deff],
+            (Style::Clay, false) => [0xfedacf, 0xedaa96, 0xd47659, 0xa24b30, 0x6e2f1b],
+            (Style::Clay, true) => [0x653d31, 0x97533e, 0xd2795e, 0xf0a68f, 0xffd5c8],
+        };
         let radius = match style {
             Style::Forest => 10.,
             Style::Ink => 6.,
@@ -238,7 +251,7 @@ impl Theme {
             healthy: accent,
             amber,
             red,
-            heat: [surface, idle, light, medium, accent],
+            heat: heat.map(Color),
             radius,
             warning: 45.,
             danger: 20.,
@@ -281,7 +294,6 @@ pub enum Paint {
     Mark(Rect, String, Color),
     Ring(Rect, Color, f64, f64),
     Path(Vec<(f64, f64)>, Color, f64),
-    Hatch(Rect, Color),
     Polygon(Vec<(f64, f64)>, Color),
     Glass(Rect, f64, Color),
 }
@@ -294,7 +306,6 @@ pub enum Action {
     Refresh(Option<String>),
     Appearance,
     Checkin,
-    Info,
     Details(String),
     ShowDay(String),
     ShiftDay(i32),
@@ -488,7 +499,9 @@ impl Scene {
         );
         let b = self.hit(r, name, action);
         b.enabled = enabled;
-        b.hint = name.into();
+        if !matches!(b.action, Action::ShiftMonth(_)) {
+            b.hint = name.into();
+        }
     }
     pub fn note(&mut self, r: Rect, s: impl Into<String>) {
         self.notes.push((r, s.into()))
@@ -599,6 +612,29 @@ mod tests {
         assert_eq!(number(21.05000000002, 2), "21.05");
         assert_eq!(number(-0., 2), "0");
         assert_eq!(number(f64::NAN, 2), "—");
+    }
+    #[test]
+    fn calendar_levels_are_distinct_and_dates_stay_readable() {
+        for style in Style::ALL {
+            for dark in [false, true] {
+                let theme = Theme::new(style, dark);
+                let mut prev = theme.surface.luminance() + 0.05;
+                for (i, bg) in theme.heat.into_iter().enumerate() {
+                    let fill = bg.luminance() + 0.05;
+                    let text = bg.contrast().luminance() + 0.05;
+                    let step = if dark { fill / prev } else { prev / fill };
+                    assert!(
+                        step >= if i == 0 { 1.2 } else { 1.4 },
+                        "{style:?} dark={dark} index={i}"
+                    );
+                    assert!(
+                        fill.max(text) / fill.min(text) >= 4.5,
+                        "{style:?} dark={dark} index={i}"
+                    );
+                    prev = fill;
+                }
+            }
+        }
     }
     #[test]
     fn invalid_colors() {

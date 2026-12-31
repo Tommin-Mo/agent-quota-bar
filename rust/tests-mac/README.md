@@ -92,7 +92,7 @@ rust/tests-mac/release-cycle.sh "$PID"
 
 ## 生产版只读验收
 
-用户明确授权真机验收后，可以在首个参数使用 `--installed-readonly`。只接受明确 PID，目标必须是 `/Applications/AgentQuotaBar.app/Contents/MacOS/AgentQuotaBar`，通过动态、静态及嵌套代码签名检查，签名和包标识均为 `com.tommin.agentquotabar`，签名元数据要求生产版、Rust、build 84。签名检查验证本机 ad-hoc 包完整性，不能证明发布者身份。工具不自动搜索或启动目标。默认 QA 和生产只读模式互斥。
+用户明确授权真机验收后，可以在首个参数使用 `--installed-readonly`。只接受明确 PID，目标必须是 `/Applications/AgentQuotaBar.app/Contents/MacOS/AgentQuotaBar`，通过动态、静态及嵌套代码签名检查，签名和包标识均为 `com.tommin.agentquotabar`，签名元数据要求生产版、Rust、build 87。签名检查验证本机 ad-hoc 包完整性，不能证明发布者身份。工具不自动搜索或启动目标。默认 QA 和生产只读模式互斥。
 
 ```sh
 "$Q" --installed-readonly "$PID" sample 60 100

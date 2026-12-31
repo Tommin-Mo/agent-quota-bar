@@ -63,7 +63,9 @@ pub struct MenuSelector {
     pending: Option<(String, DateTime<Utc>, f64)>,
     last_switch: Option<i64>,
     readings: HashMap<String, Reading>,
-    session: Option<i64>,
+    frontmost: Option<String>,
+    codex_session: Option<i64>,
+    opencode_session: Option<i64>,
     activity: HashMap<String, u64>,
 }
 fn urgent<'a>(cfg: &Value, rows: &[&'a Value]) -> Option<&'a Value> {
@@ -160,16 +162,20 @@ impl MenuSelector {
         activity: &Value,
         now: i64,
     ) -> Value {
+        self.codex_session = activity["codex"].as_i64();
         self.set_activity(activity["opencode"].as_i64(), &activity["scores"]);
         if self.last_switch.is_none() && self.mode == "auto" {
             self.active.clear();
         }
         self.select(cfg, snap, now)
     }
-    /// Optional startup fallback only. The UI can supply the existing seven-day summary,
-    /// never rescan session files or post a menu change on foreground activation.
+    /// Only a known service ID is retained. No app names or window contents.
+    pub fn set_frontmost(&mut self, provider: Option<String>) {
+        self.frontmost = provider;
+    }
+    /// Optional startup fallback only. The UI supplies the existing seven-day summary.
     pub fn set_activity(&mut self, opencode_session: Option<i64>, scores: &Value) {
-        self.session = opencode_session;
+        self.opencode_session = opencode_session;
         self.activity.clear();
         if let Some(entries) = scores.as_object() {
             for (id, v) in entries {
@@ -179,7 +185,7 @@ impl MenuSelector {
             }
         }
     }
-    fn detect(&mut self, rows: &[&Value], at: DateTime<Utc>) {
+    fn detect(&mut self, rows: &[&Value], at: DateTime<Utc>, now: i64) {
         self.readings
             .retain(|id, _| rows.iter().any(|r| r["id"] == *id));
         if self
@@ -192,11 +198,23 @@ impl MenuSelector {
         for row in rows.iter().copied().filter(|r| used(r) && !cached(r)) {
             let r = Reading::new(row);
             let id = text(row, "id");
+            // A partial read can update the snapshot while leaving other rows
+            // untouched. Only a new observation may signal actual spending.
+            if !row["sampledAt"].is_null()
+                && r.sample
+                    .is_none_or(|t| !(0..=900).contains(&now.saturating_sub(t.timestamp())))
+            {
+                if self.pending.as_ref().is_some_and(|e| e.0 == id) {
+                    self.pending = None;
+                }
+                continue;
+            }
+            let at = r.sample.unwrap_or(at);
             if let Some(prev) = self.readings.get(id) {
                 if prev.identity != r.identity && self.pending.as_ref().is_some_and(|e| e.0 == id) {
                     self.pending = None
                 }
-                if prev.identity == r.identity && r.sample < prev.sample {
+                if prev.identity == r.identity && prev.sample.is_some() && r.sample <= prev.sample {
                     continue;
                 }
                 let delta = r.delta(prev);
@@ -247,28 +265,50 @@ impl MenuSelector {
             self.detect(
                 &rows,
                 parse_time(&snap["updatedAt"]).unwrap_or_else(|| utc(now)),
+                now,
             );
-            if self.last_switch.is_none_or(|t| now.saturating_sub(t) >= 2) {
+            let available = |id: &str| {
+                find(id).is_some_and(|r| used(r) && presentation::risk(cfg, r).is_some())
+            };
+            // Update the baselines above even while a service is in front.
+            // Otherwise a background refresh can steal the menu on deactivation.
+            if let Some(id) = self.frontmost.as_deref().filter(|id| available(id)) {
+                self.pending = None;
+                if self.active != id {
+                    self.active = id.to_owned();
+                    self.last_switch = Some(now);
+                }
+            } else if self.last_switch.is_none_or(|t| now.saturating_sub(t) >= 2) {
                 if let Some((id, _, _)) = self.pending.take() {
                     self.active = id;
                     self.last_switch = Some(now);
                     changes = json!({"lastActiveProvider":self.active,"lastActiveAt":iso(now)});
                 }
             }
-            if !find(&self.active).is_some_and(used) {
+            if !available(&self.active) {
                 let last = text(cfg, "lastActiveProvider");
+                let last_at = unix(&cfg["lastActiveAt"]);
                 let recent = |t: i64| (0..7 * 86400).contains(&now.saturating_sub(t));
                 let stored = self
                     .activity
                     .iter()
-                    .filter(|(id, _)| find(id).is_some_and(used))
+                    .filter(|(id, _)| available(id))
                     .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
                     .map(|(id, _)| id.as_str());
-                if find(last).is_some_and(used) && unix(&cfg["lastActiveAt"]).is_none_or(recent) {
+                let last_valid = available(last)
+                    && (cfg["lastActiveAt"].is_null() || last_at.is_some_and(recent));
+                let recent_codex = self.codex_session.is_some_and(|t| {
+                    (0..1800).contains(&now.saturating_sub(t))
+                        && (!last_valid || last_at.is_none_or(|saved| t > saved))
+                        && available("codex")
+                });
+                if recent_codex {
+                    self.active = "codex".to_owned();
+                } else if last_valid {
                     self.active = last.to_owned();
                 } else if let Some(id) = self
-                    .session
-                    .filter(|t| recent(*t) && find("opencode").is_some_and(used))
+                    .opencode_session
+                    .filter(|t| recent(*t) && available("opencode"))
                     .map(|_| "opencode")
                     .or(stored)
                 {

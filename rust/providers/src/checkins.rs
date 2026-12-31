@@ -1,15 +1,12 @@
 //! The scheduler owns the persistent lock. Requests here never retry a claim.
 use crate::{
-    balances::{doubao_cookie, trae_request, trae_status},
+    balances::{trae_request, trae_status},
     field,
     http::{Api, Request},
-    list,
     metrics::num,
     now, token, Error, Result,
 };
-use chrono::{DateTime, FixedOffset, NaiveDate, Timelike, Utc};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 fn result(id: &str, status: &str, message: &str) -> Value {
     json!({"provider":id,"status":status,"message":message})
@@ -144,97 +141,6 @@ fn workbuddy(api: &dyn Api, cfg: &Value, guard: &dyn Fn(&str) -> bool) -> Result
     }
 }
 
-fn reserved(cfg: &Value, now: DateTime<Utc>) -> bool {
-    let day = now.with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap());
-    let checkin = &cfg["checkin"];
-    let pref = &checkin["doubao"];
-    let provider = &cfg["providers"]["doubao"];
-    let date = day.date_naive();
-    let hour = checkin.get("hour").map_or(Some(9), Value::as_u64);
-    let revision = |v: &Value, key: &str| v.get(key).is_none_or(Value::is_string);
-    pref["enabled"] == true
-        && pref["state"] == "pending"
-        && provider["enabled"] != false
-        && provider.get("enabled").is_none_or(Value::is_boolean)
-        && revision(pref, "revision")
-        && revision(provider, "quotaRevision")
-        && pref["revision"].as_str().unwrap_or("")
-            == provider["quotaRevision"].as_str().unwrap_or("")
-        && hour.is_some_and(|h| h <= day.hour() as u64)
-        && pref["date"] == date.to_string()
-        && pref["start"].as_str().is_some_and(|s| {
-            NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok_and(|d| d <= date && s == d.to_string())
-        })
-        && doubao_cookie(provider).is_ok()
-}
-fn signed(v: &Value) -> Option<bool> {
-    if v["code"] != 0 {
-        return None;
-    }
-    let mut items = list(&v["data"]["tasks"])
-        .iter()
-        .filter(|task| task["task_kind"] == "daily_signin");
-    let item = items.next()?;
-    if items.next().is_some() {
-        return None;
-    }
-    match (
-        item["daily_checkin"]["checked_in_today"].as_bool(),
-        item["task_status"].as_i64(),
-    ) {
-        (Some(true), Some(3)) => Some(true),
-        (Some(false), Some(1 | 2)) => Some(false),
-        _ => None,
-    }
-}
-fn doubao(
-    api: &dyn Api,
-    cfg: &Value,
-    guard: &dyn Fn(&str) -> bool,
-    pause: impl FnOnce(),
-) -> &'static str {
-    if !reserved(cfg, Utc::now()) {
-        return "skipped";
-    }
-    let Ok(cookie) = doubao_cookie(&cfg["providers"]["doubao"]) else {
-        return "skipped";
-    };
-    let send = |url, body| {
-        api.send(
-            Request::get(url)
-                .timeout(12)
-                .header("cookie", cookie)?
-                .post(body),
-        )
-    };
-    let group = "pc_incentive_task_mvp_v3";
-    let read = || {
-        send(
-            "https://www.doubao.com/alice/ug/campaign/v3/detail/?aid=497858&language=zh",
-            json!({"campaign_group_code":group}),
-        )
-        .ok()
-        .and_then(|v| signed(&v))
-    };
-    match read() {
-        Some(true) => return "already",
-        Some(false) if reserved(cfg, Utc::now()) && guard("doubao") => {}
-        _ => return "skipped",
-    }
-    let response = send(
-        "https://www.doubao.com/alice/ug/campaign/landing/checkin?aid=497858&language=zh",
-        json!({"scene":group}),
-    );
-    let rejected = response.is_ok_and(|v| v["code"].as_i64().is_some_and(|code| code != 0));
-    pause();
-    if read() == Some(true) {
-        "confirmed"
-    } else if rejected {
-        "rejected"
-    } else {
-        "unconfirmed"
-    }
-}
 pub(crate) fn run(
     api: &dyn Api,
     config: &Value,
@@ -244,9 +150,15 @@ pub(crate) fn run(
     if !config.is_object() {
         return Err("签到配置无效".to_owned());
     }
+    if only
+        .iter()
+        .any(|id| !aqb_services::CHECKIN_PROVIDERS.contains(&id.as_str()))
+    {
+        return Err("签到服务范围无效".into());
+    }
     let mut results = vec![];
-    for id in ["trae", "workbuddy", "doubao"] {
-        if (id == "doubao" || !only.is_empty()) && !only.iter().any(|s| s == id) {
+    for id in aqb_services::CHECKIN_PROVIDERS {
+        if !only.is_empty() && !only.iter().any(|s| s == id) {
             continue;
         }
         let cfg = &config["providers"][id];
@@ -259,26 +171,12 @@ pub(crate) fn run(
             continue;
         }
         let row = match id {
-            "trae" | "workbuddy" if aqb_services::installed_client(id, cfg) => {
+            _ if aqb_services::installed_client(id, cfg) => {
                 crate::client::checkin(config, id, guard)
             }
             "trae" => trae(api, cfg, guard),
             "workbuddy" => workbuddy(api, cfg, guard),
-            _ => {
-                let state = doubao(api, config, guard, || {
-                    std::thread::sleep(Duration::from_secs(2))
-                });
-                let (status, message) = match state {
-                    "confirmed" => ("ok", "已回查，今日已签到"),
-                    "already" => ("already", "今日已签到"),
-                    "rejected" => ("failed", "服务拒绝领取，今天不再重试"),
-                    "unconfirmed" => ("failed", "未确认到账，今天不再重试"),
-                    _ => ("skipped", "未满足签到条件，未发起领取"),
-                };
-                let mut row = result(id, status, message);
-                row["state"] = json!(state);
-                Ok(row)
-            }
+            _ => return Err("签到服务范围无效".into()),
         };
         results.push(row.unwrap_or_else(|e| result(id, "failed", &e.message())));
     }
@@ -289,100 +187,17 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use crate::tests::Fixture;
-    fn reservation(t: DateTime<Utc>) -> Value {
-        let d = t
-            .with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap())
-            .date_naive()
-            .to_string();
-        json!({"providers":{"doubao":{"cookie":"fixture-secret","quotaRevision":"a"}},
-            "checkin":{"hour":0,"doubao":{"enabled":true,"start":d,"date":d,"revision":"a","state":"pending"}}})
-    }
-    fn task(signed: bool) -> Value {
-        json!({"code":0,"data":{"tasks":[{"task_kind":"daily_signin","task_status":if signed{3}else{1},
-            "daily_checkin":{"checked_in_today":signed}}]}})
-    }
     #[test]
-    fn only_valid_beijing_reservation_is_eligible() {
-        let t = DateTime::parse_from_rfc3339("2026-12-30T01:00:00Z")
-            .unwrap()
-            .to_utc();
-        let mut cfg = reservation(t);
-        cfg["checkin"]["hour"] = json!(9);
-        assert!(reserved(&cfg, t));
-        assert!(!reserved(&cfg, t - chrono::Duration::milliseconds(1)));
-        assert!(!reserved(&cfg, t + chrono::Duration::days(1)));
-        for (k, v) in [
-            ("enabled", json!("true")),
-            ("revision", json!("old")),
-            ("start", json!("2026-12-31")),
-            ("date", json!("2026-12-31")),
-            ("start", json!("2026-02-29")),
-            ("state", json!("confirmed")),
+    fn retired_doubao_cannot_trigger_an_api_request() {
+        let cfg = json!({"providers":{"doubao":{"cookie":"<fixture>"}, "trae":{"token":"<fixture>","deviceId":"<fixture>"}, "workbuddy":{"token":"<fixture>"}}});
+        for only in [
+            vec!["doubao".into()],
+            vec!["trae".into(), "doubao".into()],
+            vec!["unknown".into()],
         ] {
-            let mut local = cfg.clone();
-            local["checkin"]["doubao"][k] = v;
-            assert!(!reserved(&local, t));
-        }
-        for h in [json!(-1), json!(24), json!("9"), json!(5.1)] {
-            let mut local = cfg.clone();
-            local["checkin"]["hour"] = h;
-            assert!(!reserved(&local, t))
-        }
-        for cookie in ["", "   ", "x\ny", "x\0b"] {
-            cfg["providers"]["doubao"]["cookie"] = json!(cookie);
-            assert!(!reserved(&cfg, t))
-        }
-    }
-    #[test]
-    fn no_claim_on_ambiguous_signin_or_guard_failure() {
-        let cfg = reservation(Utc::now());
-        let mut multiple = task(false);
-        let duplicate = multiple["data"]["tasks"][0].clone();
-        multiple["data"]["tasks"]
-            .as_array_mut()
-            .unwrap()
-            .push(duplicate);
-        let mut inconsistent = task(false);
-        inconsistent["data"]["tasks"][0]["task_status"] = json!(3);
-        for response in [
-            Err(Error::Network),
-            Ok(Value::Null),
-            Ok(multiple),
-            Ok(inconsistent),
-            Ok(json!({"code":0})),
-            Ok(task(false)),
-        ] {
-            let api = Fixture::new([response]);
-            assert_eq!(doubao(&api, &cfg, &|_| false, || panic!()), "skipped");
-            assert_eq!(api.calls.borrow().len(), 1);
-        }
-        let api = Fixture::one(task(true));
-        assert_eq!(doubao(&api, &cfg, &|_| panic!(), || panic!()), "already");
-        let api = Fixture::new([]);
-        let r = run(&api, &cfg, &[], &|_| panic!()).unwrap();
-        assert_eq!(list(&r["results"]).len(), 2);
-        assert!(!r.to_string().contains("doubao"));
-    }
-    #[test]
-    fn one_claim_readback_only_even_after_timeout() {
-        let cfg = reservation(Utc::now());
-        for (claim, after, expected) in [
-            (Err(Error::Timeout), Ok(task(true)), "confirmed"),
-            (Err(Error::Timeout), Err(Error::Timeout), "unconfirmed"),
-            (Ok(json!({"code":0})), Ok(task(false)), "unconfirmed"),
-            (Ok(json!({"code":8})), Ok(task(false)), "rejected"),
-        ] {
-            let api = Fixture::new([Ok(task(false)), claim, after]);
-            assert_eq!(doubao(&api, &cfg, &|id| id == "doubao", || {}), expected);
-            let calls = api.calls.borrow();
-            assert_eq!(calls.len(), 3);
-            assert_eq!(calls[0].url, calls[2].url);
-            assert!(calls[1].url.contains("landing/checkin"));
-            for req in calls.iter() {
-                assert!(!req.url.contains("device_id"));
-                assert!(req.headers.contains_key("cookie"));
-                assert!(!req.headers.contains_key("x-device-id"));
-            }
+            let api = Fixture::new([]);
+            assert!(run(&api, &cfg, &only, &|_| panic!("unexpected grant")).is_err());
+            assert!(api.calls.borrow().is_empty());
         }
     }
     #[test]

@@ -1140,7 +1140,7 @@ fn footer(c: &mut Scene, y: f64, cfg: &Value, snap: &Value, p: &Panel, now: i64)
         )
     });
     let complete = !ready;
-    if !p.checking && !ready && !pending && !has_record && check["doubaoEnabled"] != true {
+    if !p.checking && !ready && !pending && !has_record {
         return;
     }
     let status = if p.checking {
@@ -1149,10 +1149,8 @@ fn footer(c: &mut Scene, y: f64, cfg: &Value, snap: &Value, p: &Panel, now: i64)
         "立即签到"
     } else if pending {
         "核对签到"
-    } else if has_record {
-        "今日签到记录"
     } else {
-        "签到设置"
+        "今日签到记录"
     };
     let b = rect(WIDTH - 123., center - 14., 109., 28.);
     let color = if complete || p.checking {
@@ -1701,6 +1699,18 @@ mod tests {
                 assert!(text(&s, "5 小时") && text(&s, "本周") && text(&s, "本月"));
             }
         }
+    }
+
+    #[test]
+    fn doubao_only_has_no_claim_control_with_a_legacy_opt_in() {
+        let cfg = json!({"providers":{"doubao":{"enabled":true,"cookie":"<fixture>"}},"checkin":{"doubao":{"enabled":true}}});
+        let snapshot = json!({"providers":[{"id":"doubao","name":"豆包","status":"ok","metrics":[{"kind":"credit","value":100,"label":"额度"}]}]});
+        let scene =
+            Panel::default().scene(Theme::new(Style::Forest, false), &cfg, &snapshot, NOW, 740.);
+        assert!(!scene
+            .targets
+            .iter()
+            .any(|b| matches!(b.action, Action::Checkin | Action::Settings(3))));
     }
 
     #[test]

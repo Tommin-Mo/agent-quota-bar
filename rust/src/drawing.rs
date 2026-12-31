@@ -292,20 +292,6 @@ impl Art {
                     path.setLineCapStyle(NSLineCapStyle::Round);
                     path.stroke();
                 }
-                Paint::Hatch(r, c) => {
-                    NSGraphicsContext::saveGraphicsState_class();
-                    round(*r, 6.).addClip();
-                    tint(*c).setStroke();
-                    let mut x = r.x - r.h;
-                    while x < r.max_x() {
-                        NSBezierPath::strokeLineFromPoint_toPoint(
-                            NSPoint::new(x, r.max_y()),
-                            NSPoint::new(x + r.h, r.y),
-                        );
-                        x += 5.;
-                    }
-                    NSGraphicsContext::restoreGraphicsState_class();
-                }
                 Paint::Polygon(points, color) => {
                     let path = NSBezierPath::bezierPath();
                     for (i, (x, y)) in points.iter().enumerate() {

@@ -10,18 +10,15 @@ pub(super) fn checkin_with(
     Ok(json!({"config":cfg,"refresh":report["refresh"],"report":report}))
 }
 
-/// Manual and GUI auto requests never include Doubao. Only the installed
-/// scheduled worker may reserve an eligible Doubao claim. No retry here.
 pub fn checkin(home: &Path, path: &Path, mode: &str) -> RuntimeResult {
     if mode == "background" && !aqb_system::owns_background_tasks(home, path) {
         return Err("当前副本不能执行后台签到".into());
     }
     checkin_with(path, mode, |cfg, only, guard| {
         if only.is_empty()
-            || !only.iter().all(|id| {
-                matches!(id.as_str(), "trae" | "workbuddy")
-                    || (mode == "background" && id == "doubao" && only.len() == 1)
-            })
+            || !only
+                .iter()
+                .all(|id| services::CHECKIN_PROVIDERS.contains(&id.as_str()))
         {
             return Err("签到服务范围无效".into());
         }

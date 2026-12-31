@@ -238,10 +238,11 @@ fn decorate(row: &mut Value, first: &Value, previous: &Value) {
     let multiple = row["windowSamples"]
         .as_object()
         .is_some_and(|m| !m.is_empty());
+    let selected = period(&all);
+    let window = selected
+        .and_then(|k| k.strip_prefix("周期："))
+        .unwrap_or_default();
     if multiple {
-        let window = period(&all)
-            .and_then(|k| k.strip_prefix("周期："))
-            .unwrap_or_default();
         row["accountScope"] = if window.is_empty() {
             json!("多账户")
         } else {
@@ -275,13 +276,15 @@ fn decorate(row: &mut Value, first: &Value, previous: &Value) {
             items.push(item)
         }
     }
-    if let Some(key) = period(&all) {
+    if let Some(key) = selected {
         if all[key] > 0. {
+            let mut item = amount(all[key], key, floor.is_some());
             if multiple {
-                items.push(amount(all[key], "个百分点", false));
-            } else {
-                items.push(amount(all[key], key, floor.is_some()));
+                // The scope already names the window. Its daily sum can exceed 100%.
+                item.1.clear();
+                item.2 = format!("{window}累计 {}", item.0);
             }
+            items.push(item);
         } else if observed_zero {
             items.push(("0%".into(), String::new(), "0%".into()));
         }
@@ -357,6 +360,40 @@ fn decorate(row: &mut Value, first: &Value, previous: &Value) {
     row["remainingUnit"] = json!(u);
     row["displayRemaining"] = json!(display);
     row["comparison"] = comparison(row, previous);
+}
+
+// Rank comparable readings once per history load. A token count and a quota
+// percentage can describe the same work, so take the higher band, never a sum.
+fn calendar_intensity(days: &mut serde_json::Map<String, Value>) {
+    fn signals(day: &Value) -> [f64; 2] {
+        [
+            day["average"].as_f64().unwrap_or_default(),
+            day["local"]["tokens"].as_i64().unwrap_or_default() as f64,
+        ]
+    }
+    let mut values = [Vec::new(), Vec::new()];
+    for day in days.values() {
+        for (series, v) in values.iter_mut().zip(signals(day)) {
+            if v > 0. {
+                series.push(v);
+            }
+        }
+    }
+    for series in &mut values {
+        series.sort_unstable_by(f64::total_cmp);
+        series.dedup();
+    }
+    for day in days.values_mut() {
+        // Verified spend with no denominator is activity, not maximum usage.
+        let mut band = usize::from(day["active"] == true);
+        for (series, v) in values.iter().zip(signals(day)) {
+            if let Ok(i) = series.binary_search_by(|n| n.total_cmp(&v)) {
+                let span = (series.len() - 1).max(4);
+                band = band.max(1 + (4 * i + span / 2) / span);
+            }
+        }
+        day["intensity"] = json!(band);
+    }
 }
 
 /// Returns a full rolling index, while month() determines the visible date grid.
@@ -460,6 +497,7 @@ pub fn into_history_days(mut history: Value, local: &Value, config: &Value) -> V
         output[&key] = day;
         yesterday = Some(key);
     }
+    calendar_intensity(output.as_object_mut().unwrap());
     output
 }
 

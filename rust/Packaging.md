@@ -1,6 +1,6 @@
 # AgentQuotaBar 原生 Rust 打包
 
-macOS 14 及以上。主程序、后台采样和签到使用同一个 Rust 可执行文件。原生菜单栏应用的版本为 1.0.0，构建号 84，元数据在 [Info.plist](Resources/Info.plist)。生产标识为 `com.tommin.agentquotabar`。签名为本地 ad-hoc，未公证。
+macOS 14 及以上。主程序、后台采样和签到使用同一个 Rust 可执行文件。原生菜单栏应用的版本为 1.0.0，构建号 87，元数据在 [Info.plist](Resources/Info.plist)。生产标识为 `com.tommin.agentquotabar`。签名为本地 ad-hoc，未公证。
 
 ## 离线构建与测试
 
@@ -38,7 +38,7 @@ rust/scripts/install.sh --rehearse-rollback --adopt-local-clients codex,trae,wor
 
 原有用量采样任务继续指向 `AgentQuotaBar --usage-sample`。原有签到任务在首次启动和成功迁移前仍可能调用 `Contents/Resources/checkin-background.sh`，正式包以 [两行兼容脚本](Resources/checkin-background.sh) 直接替换当前进程为 Rust 后台入口。脚本不读取凭据、不单独定时、不重试。启动后沿用原任务标签，任务冲突或系统权限问题会阻止对应任务更新。即使未使用 `--launch`，系统中已经启用的定时任务也可能按原计划运行。
 
-原有账户、额度和签到状态保存在同一配置目录。豆包的北京时间预约记录沿用旧字段。Trae 和 WorkBuddy 对已发起而未确认到账的领取保留当日预约，避免重复操作。默认安装不会开通本机客户端模式。用户可在「服务与账户」主动连接，或在升级前明确授权迁移。配置中的多账户选择与实际使用的凭据不一致时，重新选择并核对账户后再刷新。
+原有账户、额度和签到状态保存在同一配置目录。首次启动会移除豆包的自动签到开关、起始日与授权版本，保留原有的独立签到日期和结果。该操作不影响豆包账户、额度历史或系统提醒。Trae 和 WorkBuddy 对已发起而未确认到账的领取保留当日预约，避免重复操作。默认安装不会开通本机客户端模式。用户可在「服务与账户」主动连接，或在升级前明确授权迁移。配置中的多账户选择与实际使用的凭据不一致时，重新选择并核对账户后再刷新。
 
 ## 明确授权后安装
 

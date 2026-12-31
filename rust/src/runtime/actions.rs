@@ -34,18 +34,6 @@ fn replay_pending(cfg: &mut Value, pending: &VecDeque<Value>) {
         }
     }
 }
-fn validate_queued_settings(
-    cfg: &Value,
-    patch: &Value,
-    account_writing: bool,
-) -> Result<Value, String> {
-    // Enabling an automatic claim binds it to the current credential revision.
-    // Replaying that permission against a different account would be unsafe.
-    if account_writing && patch["checkin.doubao.enabled"] == true {
-        return Err("正在保存账户，请稍后再开启豆包自动签到".into());
-    }
-    services::validate_settings(cfg, patch)
-}
 #[derive(Default)]
 pub(super) struct SystemChanges {
     queue: VecDeque<SystemChange>,
@@ -202,7 +190,6 @@ impl App {
                     );
                 }
             }
-            Action::Info => self.show_details("#levels".to_string()),
             Action::Details(id) => self.show_details(id),
             Action::Account(id) => {
                 if self.has(Pane::Accounts)
@@ -312,10 +299,6 @@ impl App {
             self.notifications(true);
             return;
         }
-        if value && key == "checkin.doubao.enabled" && !self.paths.installed() {
-            self.signal("只有正式安装的应用可以启用豆包后台签到", true);
-            return;
-        }
         self.save(json!({(key):value}))
     }
     fn set(&mut self, key: &str, val: Value) {
@@ -355,7 +338,7 @@ impl App {
             self.signal("正在读取配置，请稍后再试", true);
             return;
         }
-        match validate_queued_settings(&self.cfg, &patch, self.account_writing) {
+        match services::validate_settings(&self.cfg, &patch) {
             Ok(candidate) => {
                 self.revision = self.revision.wrapping_add(1);
                 if self.paths.preview {
@@ -1004,20 +987,16 @@ mod queue_tests {
         }
     }
     #[test]
-    fn do_not_rebind_auto_claim_permission_while_saving_an_account() {
-        let cfg = services::default_config();
-        let enable = json!({"checkin.doubao.enabled":true});
-        let disable = json!({"checkin.doubao.enabled":false});
-        assert!(validate_queued_settings(&cfg, &enable, true)
-            .unwrap_err()
-            .contains("正在保存账户"));
-        assert_eq!(
-            validate_queued_settings(&cfg, &enable, false),
-            services::validate_settings(&cfg, &enable)
-        );
-        assert!(validate_queued_settings(&cfg, &disable, true).is_ok());
-        assert!(validate_queued_settings(&cfg, &json!({"appearance":"light"}), true).is_ok());
-        assert!(validate_queued_settings(&cfg, &json!({"appearance":"invalid"}), true).is_err());
+    fn a_queued_legacy_toggle_is_ignored_without_losing_later_edits() {
+        let mut cfg = services::default_config();
+        cfg["providers"]["doubao"]["cookie"] = json!("<fixture>");
+        let pending = VecDeque::from([
+            json!({"checkin.doubao.enabled":true}),
+            json!({"appearance":"dark"}),
+        ]);
+        replay_pending(&mut cfg, &pending);
+        assert!(cfg["checkin"].get("doubao").is_none());
+        assert_eq!(cfg["appearance"], "dark");
     }
     #[test]
     fn slider_and_permission_changes_cannot_reorder_each_other() {

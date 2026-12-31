@@ -202,10 +202,6 @@ fn collect_with(
     Ok(json!({"schema":1,"sampledAt":start,"updatedAt":now(),"providers":rows}))
 }
 
-/// Manual check-in. No implicit Doubao claim; its scheduled path requires a live guard.
-pub fn checkin(config: &Value, home: &Path, only: &[String]) -> Result<Value, String> {
-    checkin_guarded(config, home, only, |id| id != "doubao")
-}
 /// The caller owns the cross-process reservation. may_claim runs immediately before each write.
 pub fn checkin_guarded(
     config: &Value,

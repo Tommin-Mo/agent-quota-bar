@@ -31,7 +31,6 @@ const BUTTONS: &[&str] = &[
     "后一天",
     "上个月",
     "下个月",
-    "消耗分级说明",
     "明细",
     "关闭详情",
     "关闭明细",
@@ -109,6 +108,9 @@ pub fn button(raw: &str) -> Option<String> {
         .strip_suffix("，已选择")
         .or_else(|| raw.strip_suffix("，已选中"))
         .unwrap_or(raw);
+    if clean == "回到今天" {
+        return Some("今天".into());
+    }
     if BUTTONS.contains(&clean) {
         return Some(clean.into());
     }
@@ -200,15 +202,7 @@ pub fn readonly_button(title: &str, label: &str) -> bool {
         "用量历史" => {
             matches!(
                 label,
-                "上个月"
-                    | "下个月"
-                    | "前一天"
-                    | "后一天"
-                    | "今天"
-                    | "消耗分级说明"
-                    | "明细"
-                    | "上一页"
-                    | "下一页"
+                "上个月" | "下个月" | "前一天" | "后一天" | "今天" | "明细" | "上一页" | "下一页"
             ) || label
                 .strip_suffix(" 当日消耗")
                 .is_some_and(|s| SERVICES.contains(&s))

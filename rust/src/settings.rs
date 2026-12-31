@@ -630,12 +630,13 @@ impl Settings {
         let h = (380. / (visible.len() as f64).max(1.)).floor().min(55.);
         let bottom = 115. + h * visible.len() as f64;
         c.card(box_at(76., bottom - 76. + 56.));
-        let eye = R - BTN - 77.;
-        let mid = L + 210.;
+        let name_x = L + 66.;
+        let state_x = L + 294.;
+        let eye = (state_x + R - BTN / 2.) / 2.;
         for (x, w, title, align) in [
-            (L, 183., "额度页顺序", Left),
-            (mid, 202., "连接状态", Left),
-            (eye - 30., 60., "显示", Center),
+            (name_x, 138., "额度页顺序", Left),
+            (state_x - 84., 168., "连接状态", Center),
+            (eye - 26., 52., "显示", Center),
             (R - BTN, BTN, "账户与接入", Center),
         ] {
             c.text(rect(x, 76., w, 39.), title, Medium, 12., t.muted, align);
@@ -649,7 +650,7 @@ impl Settings {
             let pos = page * size + i;
             let b = rect(L - 10., r.y, 36., r.h);
             c.icon(
-                rect(b.mid_x() - 7., y - 7., 15., 14.),
+                rect(b.mid_x() - 7.5, y - 7., 15., 14.),
                 "line.3.horizontal",
                 t.muted,
             );
@@ -666,7 +667,11 @@ impl Settings {
             }
             .into();
             c.mark(rect(L + 31., y - 12., 24., 24.), key, t.accent);
-            c.text(rect(L + 66., r.y, 138., r.h), name, Name, 15., t.ink, Left);
+            // Imported feeds need room for custom names. Built-ins can use that
+            // space for plan names without moving the status column.
+            let built_in = aqb_services::PROVIDERS.contains(&key);
+            let name_w = if built_in { 96. } else { 138. };
+            c.text(rect(name_x, r.y, name_w, r.h), name, Name, 15., t.ink, Left);
             let p = items(&snap["providers"]).iter().find(|v| v["id"] == key);
             let enabled = cfg["providers"][key]["enabled"] != false;
             let (state, color) = match p {
@@ -712,24 +717,18 @@ impl Settings {
             let needs_access = key == "doubao"
                 && self.screen == Some(false)
                 && text(&cfg["providers"]["doubao"]["cookie"]).is_empty();
-            let bound = if needs_access { eye - 127. } else { eye - 40. };
-            let status = rect(mid, r.y, bound - mid, r.h);
-            c.text(status, &state, Medium, 13., color, Left);
+            let status_w = if built_in && !needs_access {
+                254.
+            } else {
+                168.
+            };
+            let status = rect(state_x - status_w / 2., r.y, status_w, r.h);
+            c.text(status, &state, Medium, 13., color, Center);
             c.note(status, format!("{name}，{state}"));
             if needs_access {
-                c.text(
-                    rect(eye - 116., r.y, 78., r.h),
-                    "读取权限",
-                    Medium,
-                    12.,
-                    t.accent,
-                    Center,
-                );
-                c.hit(
-                    rect(eye - 116., y - 15., 78., 30.),
-                    "豆包读取权限",
-                    Action::Open("screen-access".into()),
-                );
+                let access = rect(status.max_x() + 3., y - 16., 56., HEIGHT);
+                c.text(access, "读取权限", Medium, 12., t.accent, Center);
+                c.hit(access, "豆包读取权限", Action::Open("screen-access".into()));
             }
             let show = !is_hidden(cfg, key) && enabled;
             c.toggle(
@@ -743,7 +742,7 @@ impl Settings {
                 right(r, BTN),
                 if key == "doubao" {
                     "配置"
-                } else if aqb_services::PROVIDERS.contains(&key) {
+                } else if built_in {
                     "账户管理"
                 } else {
                     "接入目录"
@@ -878,31 +877,8 @@ impl Settings {
         b.enabled = available;
         b.hint = text(&state["statusText"]).into();
         heading(c, 269., "豆包工作");
-        c.card(box_at(299., 134.));
-        let r = row(299., 78.);
-        pair(
-            c,
-            r,
-            "后台自动签到",
-            "使用非公开活动接口，可能影响当天奖励。每天最多尝试一次。",
-        );
-        let status = text(&state["doubaoStatus"]);
-        c.text(
-            rect(L + 415., r.y, 222., r.h),
-            if status == "关闭" { "" } else { status },
-            Medium,
-            12.,
-            t.muted,
-            Right,
-        );
-        c.toggle(
-            right(r, 42.),
-            "豆包工作后台自动签到",
-            state["doubaoEnabled"] == true,
-            Action::Toggle("checkin.doubao.enabled".into()),
-        );
-        divider(c, 377.);
-        let r = row(377., 56.);
+        c.card(box_at(299., 56.));
+        let r = row(299., 56.);
         title(c, r, "签到提醒（北京时间）");
         let v = self
             .reminder
@@ -921,9 +897,9 @@ impl Settings {
             &v,
             schedule("reminder", true),
         );
-        heading(c, 450., "启动");
-        c.card(box_at(480., 62.));
-        let r = row(480., 62.);
+        heading(c, 372., "启动");
+        c.card(box_at(402., 62.));
+        let r = row(402., 62.);
         if self.login["status"] == "notFound" && !text(&self.login["statusText"]).is_empty() {
             pair(c, r, "登录时启动", text(&self.login["statusText"]));
         } else {
@@ -1187,6 +1163,70 @@ impl Settings {
 mod tests {
     use super::*;
     #[test]
+    fn service_columns_balance_short_states_and_keep_controls_aligned() {
+        let mut cfg = aqb_services::default_config();
+        cfg["hiddenProviders"] = json!(["claude"]);
+        let snap = json!({"providers":[
+            {"id":"codex","status":"ok","plan":"enterprise_cbp_automation","metrics":[{}]},
+            {"id":"doubao","status":"ok","metrics":[{}],"cached":true,"refreshError":"缺少屏幕权限"},
+            {"id":"external","name":"自定义额度数据来源","status":"ok","metrics":[{}]}
+        ]});
+        let ui = Settings {
+            tab: 2,
+            screen: Some(false),
+            ..Default::default()
+        }
+        .scene(Theme::new(Style::Forest, false), &cfg, &snap, 0);
+        let column = |label: &str| {
+            ui.paint
+                .iter()
+                .find_map(|p| match p {
+                    Paint::Text(r, s, face, size, _, align) if s == label => {
+                        let width = crate::drawing::measure(ui.theme.style, *face, *size, s).width;
+                        assert!(width <= r.w + 0.5, "{s}: {width} > {}", r.w);
+                        Some(match align {
+                            Left => r.x + width / 2.,
+                            Center => r.mid_x(),
+                            Right => r.max_x() - width / 2.,
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let [name, status, toggle, account] =
+            ["额度页顺序", "连接状态", "显示", "账户与接入"].map(column);
+        assert_eq!(toggle - status, account - toggle);
+        assert!(status - name <= (toggle - status) * 1.25);
+        for label in [
+            "已连接  ·  Enterprise (Automation)",
+            "缺少屏幕录制权限 · 上次读数",
+            "待配置",
+        ] {
+            assert_eq!(column(label), status);
+        }
+        let target = |action: Action| ui.targets.iter().find(|t| t.action == action).unwrap();
+        let permission = target(Action::Open("screen-access".into()));
+        assert_eq!(column("读取权限"), permission.rect.mid_x());
+        for id in display_order(&cfg, &snap) {
+            column(aqb_providers::feed_name(&snap, &id).unwrap_or_else(|| caption_name(&id)));
+            let show = target(Action::Toggle(format!("visible.{id}")));
+            let manage = target(Action::Account(id.clone()));
+            let drag = ui
+                .targets
+                .iter()
+                .find(|t| matches!(&t.action, Action::Reorder(key, _) if key == &id))
+                .unwrap();
+            assert_eq!(drag.rect.mid_y(), show.rect.mid_y());
+            assert!(ui.paint.iter().any(|p| matches!(p, Paint::Icon(r, icon, _) if icon == "line.3.horizontal" && drag.rect.encloses(*r))));
+            assert_eq!(show.rect.mid_x(), toggle);
+            assert_eq!(show.kind, Native::Toggle(id != "claude"));
+            assert_eq!(manage.rect.mid_x(), account);
+            assert_eq!(show.rect.mid_y(), manage.rect.mid_y());
+        }
+    }
+
+    #[test]
     fn a_ninth_service_fits_and_ten_services_split_into_two_usable_pages() {
         let cfg = aqb_services::default_config();
         for (total, first) in [(9, 9), (10, 5), (11, 6), (18, 9), (20, 7)] {
@@ -1336,6 +1376,30 @@ mod tests {
             .targets
             .iter()
             .any(|t| matches!(t.action, Action::Checkin) && !t.enabled));
+    }
+    #[test]
+    fn old_claim_preferences_never_add_a_doubao_toggle_or_hide_the_reminder() {
+        let mut cfg = aqb_services::default_config();
+        cfg["checkin"]["doubao"] = json!({"enabled":true,"start":"2020-01-01"});
+        let settings = Settings {
+            tab: AUTOMATION_TAB,
+            reminder: Some(9),
+            ..Default::default()
+        };
+        for style in Style::ALL {
+            for dark in [false, true] {
+                let ui = settings.scene(Theme::new(style, dark), &cfg, &Value::Null, 1);
+                let actions =
+                    |action: Action| ui.targets.iter().filter(|t| t.action == action).count();
+                assert_eq!(actions(Action::Toggle("checkin.auto".into())), 1);
+                assert_eq!(actions(Action::Toggle("checkin.doubao.enabled".into())), 0);
+                assert_eq!(actions(Action::Open("doubao".into())), 1);
+                assert!(ui
+                    .targets
+                    .iter()
+                    .any(|t| matches!(&t.action,Action::Choice(key,_) if key=="reminder")));
+            }
+        }
     }
     #[test]
     fn account_connection_and_settings_explain_the_same_failure() {

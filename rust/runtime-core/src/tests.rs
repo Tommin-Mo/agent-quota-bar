@@ -369,27 +369,18 @@ fn synthetic_performance() {
 }
 
 #[test]
-fn background_ambiguous_result_reserves_today_without_retry() {
+fn retired_doubao_never_dispatches_even_before_startup_migration() {
     let (_home, path, mut cfg) = isolated();
     cfg["providers"]["doubao"] = json!({"enabled":true,"cookie":"<fixture>"});
     cfg["checkin"] = json!({"hour":0,"auto":true,"doubao":{"enabled":true,"start":"2020-01-01"}});
     store(&path, &cfg);
-    let out = jobs::checkin_with(&path, "background", |c, only, guard| {
-        assert_eq!(only, &["doubao"]);
-        assert_eq!(c["checkin"]["doubao"]["state"], "pending");
-        assert!(!guard("workbuddy"));
-        assert!(guard("doubao"));
-        assert!(!guard("doubao"));
-        Err("fixture timeout".into())
-    })
-    .unwrap();
-    assert_eq!(out["report"]["doubaoState"], "unconfirmed");
-    assert_eq!(
-        out["config"]["checkin"]["doubao"]["date"],
-        services::beijing_day(Utc::now().timestamp())
-    );
-    let again = jobs::checkin_with(&path, "background", |_, _, _| unreachable!()).unwrap();
-    assert!(again["report"]["doubaoState"].is_null())
+    for mode in ["manual", "auto", "background"] {
+        let out = jobs::checkin_with(&path, mode, |_, _, _| panic!("unexpected claim")).unwrap();
+        assert_eq!(out["report"]["skipped"], "no-eligible-provider");
+        assert_eq!(out["report"]["results"], json!([]));
+        assert_eq!(out["refresh"], false);
+        assert_eq!(out["config"], cfg);
+    }
 }
 
 #[test]

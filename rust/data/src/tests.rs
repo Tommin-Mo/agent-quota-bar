@@ -297,6 +297,10 @@ fn midnight_partial_and_expired_snapshots() {
         let entry = latest(root.path(), id);
         assert_eq!(entry["dailyTotals"]["周期：本周"], 2.);
         assert_eq!(entry["windowResets"]["本周"], 1);
+        let days = history_days(&json!([entry]), &json!({}), &json!({}));
+        let row = &days[today()]["entries"][0];
+        assert!(row["accountScope"].is_null());
+        assert_eq!(row["displayConsumed"], "2% 周额度");
     }
 }
 
@@ -1712,21 +1716,98 @@ fn ledger_consumes_owned_rows_without_changing_order_or_comparing_past_a_gap() {
 }
 
 #[test]
-fn multiple_accounts_are_percentage_points_not_a_single_quota_fraction() {
+fn multiple_accounts_show_a_compact_cumulative_percent_without_a_shared_denominator() {
     let mut row = json!({"date":today(),"provider":"codex","identity":"walletB",
-        "windows":{"本周":25.},"remainingPercent":75.,"dailyTotals":{"周期：本周":70.},
+        "windows":{"本周":25.},"remainingPercent":75.,"dailyTotals":{"周期：本周":78.},
         "windowSamples":{"other":{"windows":{"本周":85.}}}});
     let d = history_days(&json!([row]), &json!({}), &json!({}));
     let e = &d[today()]["entries"][0];
-    assert_eq!(e["displayConsumed"], "70 个百分点");
+    assert_eq!(e["displayConsumed"], "78%");
+    assert_eq!(e["consumedNumber"], "78%");
+    assert_eq!(e["consumedUnit"], "");
+    assert_eq!(e["consumptionLines"], json!(["本周累计 78%"]));
     assert_eq!(e["accountScope"], "多账户 · 本周");
     assert_eq!(e["displayRemaining"], "75%");
     assert!(e["consumptionPercent"].is_null());
     assert_eq!(d[today()]["level"], 5);
+    assert_eq!(d[today()]["intensity"], 1);
+    assert!(d[today()]["average"].is_null());
     row["windowSamples"] = json!({});
     let d = history_days(&json!([row]), &json!({}), &json!({}));
     let e = &d[today()]["entries"][0];
     assert!(e["accountScope"].is_null());
-    assert_eq!(e["consumptionPercent"], 70.);
-    assert_eq!(e["displayConsumed"], "70% 周额度");
+    assert_eq!(e["consumptionPercent"], 78.);
+    assert_eq!(e["displayConsumed"], "78% 周额度");
+}
+
+#[test]
+fn multiple_accounts_keep_short_window_totals_above_100_percent_after_reset() {
+    let dir = tempdir().unwrap();
+    for (t, account, short, end, week) in [
+        (1, "A", 10., 10, 20.),
+        (2, "B", 5., 900, 30.),
+        (3, "A", 70., 10, 25.),
+        (4, "B", 23., 900, 32.),
+        (11, "A", 30.25, 18010, 26.),
+    ] {
+        let mut p = provider(
+            "codex",
+            vec![
+                meter("5 小时", short, Some(end)),
+                meter("本周", week, Some(604800)),
+            ],
+        );
+        p["account"] = json!(account);
+        add(dir.path(), t, vec![p]);
+    }
+    let history = load_history(dir.path()).unwrap();
+    let days = history_days(&history, &json!({}), &json!({}));
+    let row = &days[today()]["entries"][0];
+    assert_eq!(row["windowResets"]["5 小时"], 1);
+    assert_eq!(row["dailyTotals"]["周期：本周"], 8.);
+    assert_eq!(row["dailyTotals"]["周期：5 小时"], 108.25);
+    assert_eq!(row["displayConsumed"], "108.25%");
+    assert_eq!(row["accountScope"], "多账户 · 5 小时");
+    assert_eq!(row["consumptionLines"], json!(["5 小时累计 108.25%"]));
+    assert_eq!(row["displayRemaining"], "最低 69.7%");
+    assert!(row["consumptionPercent"].is_null());
+    assert_eq!(load_history(dir.path()).unwrap(), history);
+}
+
+#[test]
+fn calendar_intensity_compares_like_units_and_keeps_real_values() {
+    let day = |i| (Local::now().date_naive() - Days::new(i)).to_string();
+    let mut entries = vec![];
+    let mut local = json!({});
+    for i in 1..=5 {
+        entries.push(
+            json!({"date":day(i),"provider":"workbuddy","balanceUnit":"积分",
+            "dailyTotals":{"积分":i},"openingBalances":{"account":100}}),
+        );
+        local[day(i + 5)] = json!({"tokens":i * 1000});
+    }
+    entries.push(json!({"date":day(11),"provider":"codex","dailyTotals":{"周期：本周":2}}));
+    local[day(11)] = json!({"tokens":4000});
+    entries.push(json!({"date":day(12),"provider":"doubao","balance":8000,"balanceUnit":"额度"}));
+    entries.push(json!({"date":day(13),"provider":"deepseek","dailyTotals":{"CNY":0.3}}));
+    entries.push(json!({"date":day(14),"provider":"codex","dailyTotals":{"周期：本周":0}}));
+    for (i, v) in [json!(-4), json!("1000"), json!(0), Value::Null, json!(1.25)]
+        .into_iter()
+        .enumerate()
+    {
+        local[day(i as u64 + 15)] = json!({"tokens":v});
+    }
+    let days = history_days(&json!(entries), &local, &json!({}));
+    for i in 1..=5 {
+        assert_eq!(days[day(i)]["intensity"], i);
+        assert_eq!(days[day(i + 5)]["intensity"], i);
+    }
+    assert_eq!(days[day(11)]["intensity"], 4);
+    assert_eq!(days[day(11)]["local"]["tokens"], 4000);
+    assert_eq!(days[day(12)]["entries"][0]["balance"], 8000);
+    assert_eq!(days[day(12)]["intensity"], 0);
+    assert_eq!(days[day(13)]["intensity"], 1);
+    for i in 14..=20 {
+        assert_eq!(days[day(i)]["intensity"], 0);
+    }
 }

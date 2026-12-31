@@ -30,17 +30,11 @@ fn suffix(path: &Path, extra: &str) -> PathBuf {
 }
 // Same permanent inode as Swift O_EXLOCK and the Node writer. Never unlink after unlocking.
 pub(crate) fn lock(path: &Path, extension: &str, wait: bool) -> Result<File, String> {
-    lock_for(
-        path,
-        extension,
-        if wait {
-            Duration::from_secs(2)
-        } else {
-            Duration::ZERO
-        },
-    )
-}
-pub(crate) fn lock_for(path: &Path, extension: &str, timeout: Duration) -> Result<File, String> {
+    let timeout = if wait {
+        Duration::from_secs(2)
+    } else {
+        Duration::ZERO
+    };
     create_dir(dir(path)).map_err(|_| "无法创建配置目录")?;
     let file = OpenOptions::new()
         .create(true)
@@ -55,15 +49,12 @@ pub(crate) fn lock_for(path: &Path, extension: &str, timeout: Duration) -> Resul
         return Err("配置锁无效".into());
     }
     let until = Instant::now() + timeout;
-    let delay = Duration::from_millis(if timeout > Duration::from_secs(2) {
-        100
-    } else {
-        5
-    });
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => sleep(delay),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                sleep(Duration::from_millis(5))
+            }
             Err(std::fs::TryLockError::WouldBlock) => return Err("文件正忙，请稍后重试".into()),
             Err(_) => return Err("无法锁定配置文件".into()),
         }

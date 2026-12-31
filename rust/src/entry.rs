@@ -154,6 +154,9 @@ pub fn run(mtm: MainThreadMarker) -> Result<i32, &'static str> {
         }
         "--server" | "--swiftbar" | "--help" => cli(&args),
         "--read-doubao-quota" if args.len() == 1 => {
+            // The one-shot helper skips GUI startup. ScreenCaptureKit still needs
+            // AppKit's WindowServer connection before enumerating live windows.
+            let _app = objc2_app_kit::NSApplication::sharedApplication(mtm);
             println!("{}", aqb_local_mac::doubao_quota());
             Ok(0)
         }

@@ -29,9 +29,11 @@ pub fn provider_for_bundle(bundle: &str) -> Option<&'static str> {
 /// Call on the AppKit thread. Does not activate or open any app.
 pub fn frontmost_provider() -> Option<String> {
     autoreleasepool(|_| {
-        let bundle = NSWorkspace::sharedWorkspace()
-            .frontmostApplication()?
-            .bundleIdentifier()?;
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        if !app.isActive() || app.isTerminated() {
+            return None;
+        }
+        let bundle = app.bundleIdentifier()?;
         provider_for_bundle(&bundle.to_string()).map(str::to_string)
     })
 }
@@ -55,6 +57,22 @@ fn modified(path: &Path) -> Option<i64> {
 #[derive(Deserialize)]
 struct Stamp<'a> {
     timestamp: &'a str,
+    #[serde(borrow)]
+    payload: Event<'a>,
+}
+#[derive(Deserialize)]
+struct Event<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+    info: Option<TokenInfo>,
+}
+#[derive(Deserialize)]
+struct TokenInfo {
+    last_token_usage: Usage,
+}
+#[derive(Deserialize)]
+struct Usage {
+    total_tokens: u64,
 }
 fn read_tail(path: &Path) -> Option<i64> {
     let file = fs::OpenOptions::new()
@@ -69,9 +87,15 @@ fn read_tail(path: &Path) -> Option<i64> {
     tail.split(|b| *b == b'\n')
         .rev()
         .filter(|r| !r.is_empty())
-        .take(6)
+        .take(48)
         .find_map(|line| {
-            let raw = serde_json::from_slice::<Stamp<'_>>(line).ok()?.timestamp;
+            let event = serde_json::from_slice::<Stamp<'_>>(line).ok()?;
+            match event.payload.kind {
+                "user_message" => {}
+                "token_count" if event.payload.info?.last_token_usage.total_tokens > 0 => {}
+                _ => return None,
+            }
+            let raw = event.timestamp;
             DateTime::parse_from_rfc3339(raw)
                 .map(|t| t.timestamp_millis())
                 .ok()
@@ -79,11 +103,13 @@ fn read_tail(path: &Path) -> Option<i64> {
         })
 }
 
-/// Inspect at most the last 256 KiB per recent rollout. Decode timestamps only.
+/// Read only recent tails on a startup worker. File timestamps narrow the
+/// search but cannot prove usage. Never deserialize message text.
 pub fn latest_codex_ms(home: &Path) -> Option<i64> {
     let root = home.join(".codex/sessions");
     let now = Local::now();
     WalkDir::new(&root)
+        .max_depth(4)
         .follow_root_links(false)
         .into_iter()
         .filter_entry(|e| {
@@ -102,7 +128,11 @@ pub fn latest_codex_ms(home: &Path) -> Option<i64> {
         })
         .flatten()
         .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|v| v == "jsonl"))
-        .filter_map(|e| read_tail(e.path()).or_else(|| modified(e.path())))
+        .filter(|e| {
+            modified(e.path())
+                .is_some_and(|t| (0..1_800_000).contains(&(now.timestamp_millis() - t)))
+        })
+        .filter_map(|e| read_tail(e.path()))
         .filter(|t| *t > 0 && *t <= now.timestamp_millis())
         .max()
 }
@@ -249,7 +279,36 @@ mod tests {
     fn match_exact_bundle() {
         assert_eq!(provider_for_bundle("com.openai.codex"), Some("codex"));
         assert_eq!(provider_for_bundle(crate::DOUBAO_BUNDLE), Some("doubao"));
-        assert!(provider_for_bundle("com.openai.codex.other").is_none());
+        for other in [
+            "com.openai.codex.other",
+            "com.openai.chat",
+            "com.apple.Safari",
+            "com.tommin.agentquotabar",
+        ] {
+            assert!(provider_for_bundle(other).is_none());
+        }
+    }
+    #[test]
+    fn touching_a_rollout_or_collecting_limits_is_not_codex_activity() {
+        let home = tempdir().unwrap();
+        let root = home.path().join(".codex/sessions");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("fixture.jsonl");
+        let stamp = Local::now().to_rfc3339();
+        for payload in [
+            serde_json::json!({"type":"thread_settings_applied"}),
+            serde_json::json!({"type":"token_count","info":null}),
+            serde_json::json!({"type":"token_count","info":{"last_token_usage":{"total_tokens":0}}}),
+        ] {
+            fs::write(
+                &file,
+                serde_json::json!({"timestamp":stamp,"payload":payload}).to_string(),
+            )
+            .unwrap();
+            assert!(latest_codex_ms(home.path()).is_none());
+        }
+        fs::write(file, "truncated").unwrap();
+        assert!(latest_codex_ms(home.path()).is_none());
     }
     #[test]
     fn prefer_event_time_to_touched_file() {
@@ -261,15 +320,18 @@ mod tests {
         fs::write(
             file,
             format!(
-                "{}\n{{\"timestamp\":\"{}\"}}\n{{\"timestamp\":",
+                "{}\n{}\n{{",
                 "x".repeat(300_000),
-                stamp.to_rfc3339()
+                serde_json::json!({"timestamp": stamp.to_rfc3339(), "payload":{"type":"user_message"}}),
             ),
         )
         .unwrap();
         let stale = root.join("2001/01/01");
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("ignore.jsonl"), "{}").unwrap();
+        assert_eq!(latest_codex_ms(home.path()), Some(stamp.timestamp_millis()));
+        let event = serde_json::json!({"timestamp":stamp.to_rfc3339(),"payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":5}}}});
+        fs::write(root.join("fixture.jsonl"), event.to_string()).unwrap();
         assert_eq!(latest_codex_ms(home.path()), Some(stamp.timestamp_millis()));
     }
     #[test]

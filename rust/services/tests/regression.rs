@@ -321,20 +321,148 @@ fn local_login_path_honored_and_never_leaked_to_other_account() {
     assert_eq!(cfg["providers"]["codex"]["authPath"], "");
 }
 #[test]
-fn doubao_revision_follows_consent() {
+fn retired_doubao_settings_cannot_be_reenabled_or_disable_quota_reads() {
     let (_d, p, cfg) = config();
-    let cfg = save_config(
-        &p,
-        &cfg,
-        &json!({"providers.doubao.cookie":"fixture","checkin.doubao.enabled":true}),
-    )
-    .unwrap();
-    let now = chrono::Utc::now().timestamp();
-    assert_eq!(cfg["checkin"]["doubao"]["start"], beijing_day(now + 86400));
-    assert_eq!(checkin_status(&cfg, now)["doubaoEnabled"], true);
-    let cfg = save_config(&p, &cfg, &json!({"providers.doubao.cookie":"replaced"})).unwrap();
-    assert_eq!(checkin_status(&cfg, now)["doubaoEnabled"], false);
+    let cfg = save_config(&p, &cfg, &json!({"providers.doubao.cookie":"fixture"})).unwrap();
+    assert!(!needs_doubao_reader(&cfg));
+    for value in [json!(true), json!(false), json!("true"), Value::Null] {
+        let patch = json!({"providers.doubao.cookie":"replaced","checkin.doubao.enabled":value});
+        assert!(save_config(&p, &cfg, &patch).is_err());
+        assert_eq!(read_config(&p).unwrap(), cfg);
+    }
+    let next = save_config(&p, &cfg, &json!({"providers.doubao.cookie":""})).unwrap();
+    assert!(needs_doubao_reader(&next));
+    assert_ne!(
+        cfg["providers"]["doubao"]["quotaRevision"],
+        next["providers"]["doubao"]["quotaRevision"]
+    );
 }
+#[test]
+fn recent_codex_activity_wins_over_older_doubao_without_a_quota_delta() {
+    let now = 1_798_567_200;
+    let mut cfg = default_config();
+    cfg["lastActiveProvider"] = json!("doubao");
+    cfg["lastActiveAt"] = json!(now - 3600);
+    let quota = snap(json!([
+        points("doubao", 7., ""),
+        row("codex", json!([window("5 小时", 74.)]))
+    ]));
+    let mut selector = MenuSelector::default();
+    assert_eq!(selector.select(&cfg, &quota, now)["providerID"], "doubao");
+    let recent = json!({"codex":now - 10,"scores":{"doubao":99}});
+    let result = selector.select_startup(&cfg, &quota, &recent, now);
+    assert_eq!(result["providerID"], "codex");
+    assert_eq!(result["remaining"], 74.);
+}
+
+#[test]
+fn menu_frontmost_overrides_background_spend_without_saving_or_replaying_it() {
+    let now = 1_798_567_200;
+    let mut cfg = default_config();
+    cfg["lastActiveProvider"] = json!("doubao");
+    let quota = |balance, at| {
+        let mut doubao = points("doubao", balance, "");
+        doubao["balance"] = json!(balance);
+        doubao["sampledAt"] = json!(at);
+        snap(json!([
+            doubao,
+            row("codex", json!([window("5 小时", 76.)]))
+        ]))
+    };
+    let mut s = MenuSelector::default();
+    assert_eq!(
+        s.select(&cfg, &quota(200., now), now)["providerID"],
+        "doubao"
+    );
+    s.set_frontmost(Some("codex".into()));
+    let menu = s.select(&cfg, &quota(200., now), now);
+    assert_eq!(menu["providerID"], "codex");
+    assert_eq!(menu["changes"], json!({}));
+    let refreshed = quota(20., now + 3);
+    let menu = s.select(&cfg, &refreshed, now + 3);
+    assert_eq!(menu["providerID"], "codex");
+    assert_eq!(menu["changes"], json!({}));
+    s.set_frontmost(None);
+    assert_eq!(s.select(&cfg, &refreshed, now + 5)["providerID"], "codex");
+    for bad in [
+        json!(now + 3),
+        json!(now + 1),
+        json!(now + 120),
+        json!("bad"),
+    ] {
+        let mut replay = quota(1., now + 3);
+        replay["providers"][0]["sampledAt"] = bad;
+        assert_eq!(s.select(&cfg, &replay, now + 6)["providerID"], "codex");
+    }
+    let mut cached = quota(1., now + 7);
+    cached["providers"][0]["cached"] = json!(true);
+    assert_eq!(s.select(&cfg, &cached, now + 7)["providerID"], "codex");
+    assert_eq!(
+        s.select(&cfg, &quota(1., now + 8), now + 1000)["providerID"],
+        "codex"
+    );
+    s.set_frontmost(Some("doubao".into()));
+    assert_eq!(
+        s.select(&cfg, &refreshed, now + 1001)["providerID"],
+        "doubao"
+    );
+}
+
+#[test]
+fn menu_frontmost_requires_a_visible_available_service_in_auto_mode() {
+    let now = 1_798_567_200;
+    let mut cfg = default_config();
+    cfg["lastActiveProvider"] = json!("doubao");
+    let mut quota = snap(json!([
+        points("doubao", 0., ""),
+        row("codex", json!([window("5 小时", 76.)]))
+    ]));
+    let select = |cfg: &Value, quota: &Value| {
+        let mut s = MenuSelector::default();
+        s.set_frontmost(Some("codex".into()));
+        s.select_startup(cfg, quota, &json!({"codex":now}), now)["providerID"].clone()
+    };
+    assert_eq!(select(&cfg, &quota), "codex");
+    cfg["menuBarMode"] = json!("merged");
+    assert_eq!(select(&cfg, &quota), "doubao");
+    cfg["menuBarMode"] = json!("fixed");
+    cfg["menuBarProvider"] = json!("doubao");
+    assert_eq!(select(&cfg, &quota), "doubao");
+    cfg["menuBarMode"] = json!("auto");
+    cfg["hiddenProviders"] = json!(["codex"]);
+    assert_eq!(select(&cfg, &quota), "doubao");
+    cfg["hiddenProviders"] = json!([]);
+    cfg["providers"]["codex"]["enabled"] = json!(false);
+    assert_eq!(select(&cfg, &quota), "doubao");
+    cfg["providers"]["codex"]["enabled"] = json!(true);
+    quota["providers"][1]["status"] = json!("error");
+    assert_eq!(select(&cfg, &quota), "doubao");
+    quota["providers"][1]["status"] = json!("ok");
+    quota["providers"][1]["metrics"] = json!([]);
+    assert_eq!(select(&cfg, &quota), "doubao");
+}
+
+#[test]
+fn old_future_or_superseded_codex_activity_does_not_override_recent_choice() {
+    let now = 1_798_567_200;
+    let mut cfg = default_config();
+    cfg["lastActiveProvider"] = json!("doubao");
+    let quota = snap(json!([
+        points("doubao", 7., ""),
+        row("codex", json!([window("5 小时", 74.)]))
+    ]));
+    for (event, saved) in [
+        (now - 1800, now - 3600),
+        (now + 1, now - 3600),
+        (now - 10, now - 5),
+    ] {
+        cfg["lastActiveAt"] = json!(saved);
+        let activity = json!({"codex":event});
+        let menu = MenuSelector::default().select_startup(&cfg, &quota, &activity, now);
+        assert_eq!(menu["providerID"], "doubao");
+    }
+}
+
 #[test]
 fn menu_switch_only_after_spend_and_cooldown() {
     let mut cfg = default_config();

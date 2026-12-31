@@ -7,7 +7,7 @@
 - `init_notifications() -> Result<(),String>` 由打包应用在主线程启动时调用一次。仅设置通知代理，前台显示横幅和声音。只有用户点击豆包专属提醒时才请求打开官方客户端。
 - `notification_status()` 和 `request_notifications()` 返回 Result<Value,String>，对象为 `{enabled:bool,status:string,statusText:string,presentation:string}`。status 可为 notDetermined、denied、authorized、provisional、ephemeral、unknown。前者只查询，后者仅在用户操作时允许弹授权框。
 - `send_notification(title:&str,body:&str) -> Result<(),String>` 成功表示系统接收投递请求。此时才调用服务层 mark_notified，不能以此声称用户看到了通知。
-- `set_doubao_reminder(hour:Option<u8>) -> Result<(),String>` 只管理北京时间 0–23 点的重复提醒，传 None 只取消该提醒。`doubao_reminder()->Result<Option<u8>,String>`。此功能与自动领取相互独立，不能更改签到结果。
+- `set_doubao_reminder(hour:Option<u8>) -> Result<(),String>` 只管理北京时间 0–23 点的重复提醒，传 None 只取消该提醒。`doubao_reminder()->Result<Option<u8>,String>`。提醒只打开官方客户端，不提交领取请求。
 - `login_status()->Value`、`set_login(enabled:bool)->Result<Value,String>` 通过 ServiceManagement 的 SMAppService.mainAppService 查询和设置。对象为 `{enabled:bool,requiresApproval:bool,status:string,statusText:string}`，状态 notRegistered、enabled、requiresApproval、notFound、unknown。需要签名并安装在应用程序目录。若需系统批准，显示实际状态。
 
 ## 后台任务

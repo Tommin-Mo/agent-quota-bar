@@ -64,10 +64,22 @@ impl RefreshQueue {
         self.0.take().map(|s| s.into_iter().collect())
     }
 }
+fn valid_cookie(cookie: &Value) -> bool {
+    let s = string(cookie);
+    if s.chars().any(char::is_control) {
+        return false;
+    }
+    let s = s
+        .split_once(':')
+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("cookie"))
+        .map(|(_, v)| v)
+        .unwrap_or(s);
+    !s.trim().is_empty()
+}
 pub fn needs_doubao_reader(cfg: &Value) -> bool {
     cfg["providers"]["doubao"]["enabled"] != false
         && !list(&cfg["hiddenProviders"]).iter().any(|v| v == "doubao")
-        && !checkin::valid_cookie(&cfg["providers"]["doubao"]["cookie"])
+        && !valid_cookie(&cfg["providers"]["doubao"]["cookie"])
 }
 
 #[cfg(test)]

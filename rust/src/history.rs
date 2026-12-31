@@ -17,6 +17,14 @@ fn rows(v: &Value) -> &[Value] {
 fn date_label(d: NaiveDate) -> String {
     format!("{}月{}日", d.month(), d.day())
 }
+fn relative_day(day: NaiveDate, today: NaiveDate) -> &'static str {
+    match (today - day).num_days() {
+        0 => "今天",
+        1 => "昨天",
+        2 => "前天",
+        _ => "",
+    }
+}
 fn short(d: NaiveDate) -> String {
     format!("{}/{}", d.month(), d.day())
 }
@@ -30,44 +38,13 @@ fn range() -> (NaiveDate, NaiveDate) {
     let today = Local::now().date_naive();
     (today - Duration::days(RETENTION_DAYS as i64 - 1), today)
 }
-// Keep quota intensity and local usage independent. A Token marker can
-// accompany any quota level, including a confirmed zero or a missing sample.
-enum DayMark {
-    Remaining,
-    Quota(usize),
-    Tokens,
-}
-impl DayMark {
-    fn draw(self, c: &mut Scene, b: Rect, ink: Color) {
-        let t = c.theme;
-        let radius = if b.w < 20. { 2. } else { 6. };
-        match self {
-            Self::Remaining => c.outline(b, t.muted.mix(t.surface, 0.38), radius, 1.),
-            Self::Quota(level) => {
-                // Idle needs to remain visible against the dark card too.
-                let bg = match level {
-                    1 if t.dark => t.heat[1].mix(t.muted, 0.16),
-                    _ => t.heat.get(level).copied().unwrap_or(t.wash),
-                };
-                c.fill(b, bg, radius);
-                if level == 5 {
-                    c.paint.push(Paint::Hatch(b, t.accent.mix(bg, 0.62)))
-                }
-            }
-            Self::Tokens => {
-                let h = b.h.min(12.);
-                c.fill(rect(b.x + 4., b.mid_y() - h / 2., 2.5, h), ink, 1.);
-            }
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct Ledger {
     pub history: Value,
     pub local: Value,
     pub days: Value,
     pub selected: Option<NaiveDate>,
+    pub(super) preferred_day: Option<u32>,
     pub page: usize,
     pub loading: bool,
     pub error: Option<String>,
@@ -89,14 +66,28 @@ impl Ledger {
             Action::ShowDay(s) => date(s),
             Action::ShiftDay(n) => old.checked_add_signed(Duration::days(*n as i64)),
             Action::ShiftMonth(n) => {
-                let m = month(&old.to_string());
-                date(text(&m[if *n < 0 { "previous" } else { "next" }]))
+                // Keep the original day across a shorter month or the retention boundary.
+                let one = chrono::Months::new(1);
+                let target = match n {
+                    -1 => old.checked_sub_months(one),
+                    1 => old.checked_add_months(one),
+                    _ => None,
+                };
+                let Some(target) = target else { return false };
+                if target.clamp(lo, hi).month() == old.month() {
+                    return false;
+                }
+                let preferred = *self.preferred_day.get_or_insert(old.day());
+                Some(target.with_day(preferred).unwrap_or(target))
             }
             Action::Today => Some(hi),
             _ => None,
         }
         .unwrap_or(old)
         .clamp(lo, hi);
+        if !matches!(a, Action::ShiftMonth(_)) {
+            self.preferred_day = None;
+        }
         self.selected = if new == hi { None } else { Some(new) };
         if old != new {
             self.page = 0;
@@ -108,24 +99,31 @@ impl Ledger {
     fn at(&self, d: NaiveDate) -> &Value {
         &self.days[d.to_string()]
     }
-    fn day_hint(&self, day: NaiveDate) -> String {
+    fn day_summary(&self, day: NaiveDate, today: NaiveDate) -> String {
         let d = self.at(day);
-        let mut parts = vec![date_label(day)];
+        let mut parts = vec![format!("{} {}", date_label(day), relative_day(day, today))
+            .trim_end()
+            .to_owned()];
         let entries = rows(&d["entries"]);
         if entries.is_empty() {
             parts.push("没有额度快照".into())
         }
         for e in entries {
             parts.push(format!(
-                "{}  {}",
+                "{}  {}{}",
                 caption_name(text(&e["provider"])),
+                if text(&e["accountScope"]).is_empty() {
+                    ""
+                } else {
+                    "累计 "
+                },
                 text(&e["displayConsumed"])
             ));
         }
         if let Some(n) = d["local"]["tokens"].as_i64().filter(|x| *x > 0) {
             parts.push(format!("本机 {} Token", number(n as f64, 0)))
         }
-        parts.join("\n")
+        parts.join("，")
     }
     pub fn scene(&self, t: Theme, w: f64, h: f64) -> Scene {
         let mut c = Scene::new(w, h, t);
@@ -185,21 +183,27 @@ impl Ledger {
         let x = r.x + 17.;
         let end = r.max_x() - 17.;
         let w = end - x;
+        let (lo, today) = range();
+        let month_label = format!("{} 年 {} 月", selected.year(), selected.month());
+        let month_width = 126.;
         c.text(
-            rect(x, r.y + 13., w - 76., 30.),
-            format!("{} 年 {} 月", selected.year(), selected.month()),
+            rect(x + 28., r.y + 12., month_width, 31.),
+            month_label,
             Number,
             17.,
             t.ink,
-            Left,
+            Center,
         );
-        for (dx, title, symbol, by, key) in [
-            (62., "上个月", "chevron.left", -1, "previous"),
-            (28., "下个月", "chevron.right", 1, "next"),
+        for (offset, title, symbol, by, key) in [
+            (0., "上个月", "chevron.left", -1, "previous"),
+            (28. + month_width, "下个月", "chevron.right", 1, "next"),
         ] {
-            let b = rect(end - dx, r.y + 15., 28., 27.);
-            c.fill(b, t.wash, 7.);
+            let b = rect(x + offset, r.y + 13., 28., 29.);
             c.tool(b, title, symbol, Action::ShiftMonth(by), m[key].is_string());
+        }
+        if selected != today {
+            let today_button = rect(end - 82., r.y + 13., 82., 29.);
+            c.button(today_button, "回到今天", Action::Today, false);
         }
         let sx = (w + 5.) / 7.;
         for (i, v) in ["一", "二", "三", "四", "五", "六", "日"]
@@ -217,7 +221,6 @@ impl Ledger {
         }
         let start = r.y + 75.;
         let sy = (r.max_y() - start - 39.) / m["rows"].as_f64().unwrap_or(5.).max(1.);
-        let (lo, today) = range();
         for (i, d) in rows(&m["days"]).iter().enumerate() {
             let Some(day) = date(text(d)) else { continue };
             let b = rect(
@@ -227,50 +230,36 @@ impl Ledger {
                 sy - 5.,
             );
             let available = (lo..=today).contains(&day);
-            let item = self.at(day);
-            let level = item["level"].as_u64().unwrap_or(0) as usize;
-            let bg = t.heat.get(level).copied().unwrap_or(t.wash);
+            let level = self.at(day)["intensity"].as_u64().unwrap_or_default() as usize;
             let fg = if !available {
                 t.muted.mix(t.surface, 0.55)
-            } else if level == 4 {
-                bg.contrast()
+            } else if (1..=t.heat.len()).contains(&level) {
+                let bg = t.heat[level - 1];
+                let ink = bg.contrast();
+                c.fill(b, bg, 6.);
+                if self.distinguish {
+                    // Redundant length cue only when macOS requests it.
+                    c.fill(
+                        rect(
+                            b.x + 5.,
+                            b.max_y() - 6.,
+                            (b.w - 10.) * level as f64 / 5.,
+                            1.6,
+                        ),
+                        ink,
+                        1.,
+                    );
+                }
+                ink
             } else {
                 t.ink
             };
-            if available {
-                if level > 0 {
-                    DayMark::Quota(level).draw(c, b, fg);
-                } else if item["remainingOnly"] == true {
-                    // The selection outline remains separate from the balance indicator.
-                    let r = if day == selected {
-                        b.inset(2.5, 2.5)
-                    } else {
-                        b
-                    };
-                    DayMark::Remaining.draw(c, r, fg);
-                }
-                if item["local"]["tokens"].as_i64().is_some_and(|v| v > 0) {
-                    let ink = if level >= 3 { fg } else { t.accent };
-                    DayMark::Tokens.draw(c, b, ink);
-                }
-            }
-            if self.distinguish && level > 1 && level < 5 {
-                c.fill(
-                    rect(
-                        b.x + 4.,
-                        b.max_y() - 4.,
-                        (b.w - 8.) * (level - 1) as f64 / 3.,
-                        1.6,
-                    ),
-                    fg,
-                    1.,
-                );
-            }
             if day == selected {
-                c.outline(b, t.ink, 6., 2.);
-            }
-            if day == today {
-                c.fill(rect(b.max_x() - 7., b.y + 4., 3., 3.), fg, 1.5);
+                // Ring and paper gap keep the selection legible over every heat level.
+                c.outline(b.inset(2.5, 2.5), t.surface, 4., 1.5);
+                c.outline(b, t.ink, 6., 2.5);
+            } else if day == today {
+                c.fill(rect(b.max_x() - 9., b.y + 4., 5., 5.), fg, 2.5);
             }
             c.text(
                 b,
@@ -280,8 +269,8 @@ impl Ledger {
                 fg,
                 Center,
             );
-            let tip = if available {
-                self.day_hint(day)
+            let summary = if available {
+                self.day_summary(day, today)
             } else if day > today {
                 "未来日期".into()
             } else {
@@ -293,59 +282,32 @@ impl Ledger {
                     "{}{}，{}",
                     d.as_str().unwrap_or_default(),
                     if day == selected { "，已选" } else { "" },
-                    tip.replace('\n', "，")
+                    summary
                 ),
                 Action::ShowDay(day.to_string()),
             );
             button.enabled = available;
-            button.hint = tip;
         }
-        let y = r.max_y() - 23.;
-        // One compact row even in a six-week month at the minimum width.
-        // Exact thresholds remain in the info panel.
-        let items = [
-            (DayMark::Remaining, "仅余额", 50.),
-            (DayMark::Quota(1), "0%", 34.),
-            (DayMark::Quota(2), "少", 60.),
-            (DayMark::Quota(5), "无比例", 50.),
-            (DayMark::Tokens, "本机 Token", 71.),
-        ];
-        let gap = (w - 26. - items.iter().map(|v| v.2).sum::<f64>()) / 4.;
-        let mut dx = x;
-        for (mark, label, width) in items {
-            if matches!(mark, DayMark::Quota(2)) {
-                c.text(rect(dx, y - 9., 12., 18.), label, Body, 11., t.muted, Left);
-                for i in 0..3 {
-                    let b = rect(dx + 14. + 11. * i as f64, y - 5., 10., 10.);
-                    DayMark::Quota(i + 2).draw(c, b, t.accent);
-                }
-                c.text(
-                    rect(dx + 48., y - 9., 12., 18.),
-                    "多",
-                    Body,
-                    11.,
-                    t.muted,
-                    Left,
-                );
-            } else {
-                mark.draw(c, rect(dx, y - 5., 10., 10.), t.accent);
-                c.text(
-                    rect(dx + 14., y - 9., width - 14., 18.),
-                    label,
-                    Body,
-                    11.,
-                    t.muted,
-                    Left,
-                );
-            }
-            dx += width + gap;
+        let y = r.max_y() - 22.;
+        let left = r.mid_x() - 48.;
+        c.text(
+            rect(left - 24., y - 9., 16., 18.),
+            "少",
+            Medium,
+            12.,
+            t.muted,
+            Center,
+        );
+        for (i, color) in t.heat.into_iter().enumerate() {
+            c.fill(rect(left + i as f64 * 20., y - 7., 16., 14.), color, 3.);
         }
-        c.tool(
-            rect(end - 22., y - 12., 24., 24.),
-            "消耗分级说明",
-            "info.circle",
-            Action::Info,
-            true,
+        c.text(
+            rect(left + 104., y - 9., 16., 18.),
+            "多",
+            Medium,
+            12.,
+            t.muted,
+            Center,
         );
     }
     fn daily(&self, c: &mut Scene, r: Rect) {
@@ -357,35 +319,82 @@ impl Ledger {
         let end = r.max_x() - 18.;
         let header_y = r.y + 14.;
         let name = date_label(d);
-        let week = [
-            "星期一",
-            "星期二",
-            "星期三",
-            "星期四",
-            "星期五",
-            "星期六",
-            "星期日",
-        ][d.weekday().num_days_from_monday() as usize];
-        c.text(rect(x, header_y, 101., 29.), name, Number, 18., t.ink, Left);
-        let digits = usize::from(d.month() > 9) + usize::from(d.day() > 9);
-        c.caption(
-            rect(x + 71. + digits as f64 * 11., header_y, 60., 29.),
+        let week = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+            [d.weekday().num_days_from_monday() as usize];
+        let relative = relative_day(d, today);
+        let date_x = if relative.is_empty() {
+            x
+        } else {
+            c.text(
+                rect(x, header_y, 44., 29.),
+                relative,
+                Strong,
+                18.,
+                t.accent,
+                Left,
+            );
+            x + 46.
+        };
+        let label_w = crate::drawing::measure(t.style, Number, 18., &name)
+            .width
+            .ceil()
+            + 2.;
+        c.text(
+            rect(date_x, header_y, label_w, 29.),
+            name,
+            Number,
+            18.,
+            t.ink,
+            Left,
+        );
+        c.text(
+            rect(date_x + label_w + 7., header_y + 1., 40., 28.),
             week,
+            Medium,
+            13.,
+            t.muted,
+            Left,
         );
         for (skip, sym, title, by, on) in [
-            (122., "chevron.left", "前一天", -1, d > lo),
-            (28., "chevron.right", "后一天", 1, d < today),
+            (148., "chevron.left", "前一天", -1, d > lo),
+            (71., "chevron.right", "后一天", 1, d < today),
         ] {
-            let b = rect(end - skip, header_y, 28., 27.);
-            c.fill(b, t.wash, 7.);
-            c.tool(b, title, sym, Action::ShiftDay(by), on);
+            let b = rect(end - skip, header_y, 71., 29.);
+            let color = if on {
+                t.accent
+            } else {
+                t.muted.mix(t.surface, 0.52)
+            };
+            c.fill(
+                b,
+                if on {
+                    t.wash
+                } else {
+                    t.wash.mix(t.surface, 0.52)
+                },
+                6.,
+            );
+            c.icon(
+                rect(
+                    if by < 0 { b.x + 7. } else { b.max_x() - 20. },
+                    b.mid_y() - 6.5,
+                    13.,
+                    13.,
+                ),
+                sym,
+                color,
+            );
+            c.text(
+                rect(b.x + if by < 0 { 21. } else { 6. }, b.y, 44., b.h),
+                title,
+                Medium,
+                12.5,
+                color,
+                Center,
+            );
+            let button = c.hit(b, title, Action::ShiftDay(by));
+            button.enabled = on;
         }
-        c.button(
-            rect(end - 87., header_y, 52., 27.),
-            "今天",
-            Action::Today,
-            false,
-        );
         let entries = rows(&self.at(d)["entries"]);
         let available = r.h - 86.;
         let cap = (available / 36.).floor().clamp(4., 9.) as usize;
@@ -474,7 +483,7 @@ impl Ledger {
                 text(&row["displayRemaining"])
             );
             if !scope.is_empty() {
-                tip.push_str(&format!("\n{scope}，合计消耗，剩余只看最后一次采样"));
+                tip.push_str(&format!("\n{scope}，消耗按日累计，剩余只看最后一次采样"));
             }
             if !text(&comp["caption"]).is_empty() {
                 tip.push('\n');
@@ -606,14 +615,14 @@ impl Ledger {
             .fold(0i64, |acc, v| acc.saturating_add(v.1.unwrap_or(0)));
         c.text(
             rect(left.x, left.y, left.w, 19.),
-            "近 7 天本机 Token",
+            format!("{} – {}", short(weeks[0].0), short(d)),
             Strong,
             13.,
             t.ink,
             Left,
         );
         c.text(
-            rect(left.x + 137., left.y, left.w - 137., 19.),
+            rect(left.x + 198., left.y, left.w - 198., 19.),
             if total > 0 {
                 token_text(total)
             } else {
@@ -623,6 +632,14 @@ impl Ledger {
             14.,
             t.ink,
             Right,
+        );
+        c.text(
+            rect(left.x + 107., left.y, 88., 19.),
+            "本机 Token",
+            Medium,
+            12.,
+            t.muted,
+            Left,
         );
         let base = left.max_y() - 21.;
         let step = left.w / 7.;
@@ -667,10 +684,9 @@ impl Ledger {
             let tip = format!("{}　{}", date_label(*day), reading);
             let b = c.hit(
                 rect(x, left.y + 22., step, left.h - 21.),
-                tip.clone(),
+                tip,
                 Action::ShowDay(day.to_string()),
             );
-            b.hint = tip;
             b.enabled = *day >= lo;
         }
         let local = &self.at(d)["local"];
@@ -892,148 +908,103 @@ impl Ledger {
         }
         let mut c = Scene::new(470., 390., t);
         c.card(rect(16., 63., 438., 309.));
-        if self.detail == "#levels" {
-            c.text(
-                rect(25., 12., 384., 40.),
-                "每日额度消耗",
-                Title,
-                19.,
-                t.ink,
-                Left,
-            );
-            for (i, (mark, name, description)) in [
-                (None, "空白", "无额度快照和本机用量"),
-                (
-                    Some(DayMark::Remaining),
-                    "仅余额",
-                    "有余额或剩余比例，消耗未知",
-                ),
-                (Some(DayMark::Quota(1)), "未见消耗", "0%"),
-                (Some(DayMark::Quota(2)), "较少", "大于 0%，不足 10%"),
-                (Some(DayMark::Quota(3)), "中等", "10% 至不足 30%"),
-                (Some(DayMark::Quota(4)), "较多", "30% 及以上"),
-                (Some(DayMark::Quota(5)), "无比例", "有消耗，缺少可靠分母"),
-                (
-                    Some(DayMark::Tokens),
-                    "本机 Token",
-                    "本机有用量记录，不折算额度",
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let y = 75. + 26. * i as f64;
-                if let Some(mark) = mark {
-                    mark.draw(&mut c, rect(36., y + 5., 16., 16.), t.accent);
-                }
-                c.label(rect(65., y, 115., 26.), name);
-                c.label_right(rect(186., y, 245., 26.), description);
-            }
-            c.line(36., 289., 397.);
-            for (i, s) in [
-                "按可计算服务的消耗比例取平均，包含已确认的零消耗。",
-                "订阅取发生消耗的最短周期，钱包按当日首次有效余额计算。",
-                "趋势与前一天已记录的消耗比较，今天只统计到采样时刻。",
-            ]
-            .iter()
-            .enumerate()
-            {
-                c.caption(rect(36., 298. + 20. * i as f64, 396., 20.), *s);
-            }
-        } else {
-            let id = &self.detail;
-            c.mark(rect(25., 20., 23., 23.), id, t.accent);
-            c.text(
-                rect(56., 12., 363., 40.),
-                format!("{} · 每日读数", caption_name(id)),
-                Title,
-                18.,
-                t.ink,
-                Left,
-            );
-            for (i, title) in ["日期", "消耗", "当日最后剩余"].iter().enumerate() {
-                c.caption(rect([36., 137., 284.][i], 77., 149., 23.), *title);
-            }
-            c.line(36., 105., 395.);
-            let mut combined = false;
-            for i in 0..7 {
-                let day = d - Duration::days(i);
-                let y = 111. + i as f64 * 32.;
-                let row = rows(&self.at(day)["entries"])
-                    .iter()
-                    .find(|v| v["provider"] == id.as_str());
-                c.text(
-                    rect(36., y, 95., 27.),
-                    short(day),
-                    Digit,
-                    13.,
-                    if i == 0 { t.accent } else { t.muted },
-                    Left,
-                );
-                if let Some(e) = row {
-                    let scope = text(&e["accountScope"]);
-                    if !scope.is_empty() {
-                        combined = true;
-                        c.text(
-                            rect(84., y, 50., 27.),
-                            scope.split(' ').next().unwrap_or_default(),
-                            Body,
-                            11.,
-                            t.muted,
-                            Left,
-                        );
-                    }
-                    reading(&mut c, rect(137., y, 141., 27.), e, false);
-                    reading(&mut c, rect(284., y, 145., 27.), e, true);
-                    let hint = rows(&e["consumptionLines"])
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    c.note(
-                        rect(36., y, 395., 27.),
-                        if e["lowerBound"] == true {
-                            format!("{}，仅含已观测的下限", hint)
-                        } else {
-                            hint
-                        },
-                    );
-                } else {
-                    c.caption(
-                        rect(137., y, 270., 27.),
-                        if day < range().0 {
-                            "超出本机保留范围"
-                        } else {
-                            "无记录"
-                        },
-                    );
-                }
-            }
-            let comparison = rows(&self.at(self.day())["entries"])
+        let id = &self.detail;
+        c.mark(rect(25., 20., 23., 23.), id, t.accent);
+        c.text(
+            rect(56., 12., 363., 40.),
+            format!(
+                "{} · {} – {}",
+                caption_name(id),
+                short(d - Duration::days(6)),
+                short(d)
+            ),
+            Title,
+            18.,
+            t.ink,
+            Left,
+        );
+        for (i, title) in ["日期", "消耗", "当日最后剩余"].iter().enumerate() {
+            c.caption(rect([36., 137., 284.][i], 77., 149., 23.), *title);
+        }
+        c.line(36., 105., 395.);
+        let mut combined = false;
+        for i in 0..7 {
+            let day = d - Duration::days(i);
+            let y = 111. + i as f64 * 32.;
+            let row = rows(&self.at(day)["entries"])
                 .iter()
-                .find(|e| e["provider"] == id.as_str())
-                .map(|e| text(&e["comparison"]["caption"]))
-                .unwrap_or_default();
-            if combined {
-                c.caption(
-                    rect(36., 338., 395., 22.),
-                    "多账户或多钱包按日合计消耗，剩余只看最后一次采样。",
-                );
-            } else if !comparison.is_empty() {
-                c.text(
-                    rect(36., 338., 395., 22.),
-                    format!("{}　{}", date_label(self.day()), comparison),
-                    Medium,
-                    12.,
-                    t.accent,
-                    Left,
+                .find(|v| v["provider"] == id.as_str());
+            c.text(
+                rect(36., y, 95., 27.),
+                short(day),
+                Digit,
+                13.,
+                if i == 0 { t.accent } else { t.muted },
+                Left,
+            );
+            if let Some(e) = row {
+                let scope = text(&e["accountScope"]);
+                if !scope.is_empty() {
+                    combined = true;
+                    c.text(
+                        rect(84., y, 50., 27.),
+                        scope.split(' ').next().unwrap_or_default(),
+                        Body,
+                        11.,
+                        t.muted,
+                        Left,
+                    );
+                }
+                reading(&mut c, rect(137., y, 141., 27.), e, false);
+                reading(&mut c, rect(284., y, 145., 27.), e, true);
+                let hint = rows(&e["consumptionLines"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                c.note(
+                    rect(36., y, 395., 27.),
+                    if e["lowerBound"] == true {
+                        format!("{}，仅含已观测的下限", hint)
+                    } else {
+                        hint
+                    },
                 );
             } else {
                 c.caption(
-                    rect(36., 338., 395., 22.),
-                    "跨日充值、重置和切换账户都会影响余额。",
+                    rect(137., y, 270., 27.),
+                    if day < range().0 {
+                        "超出本机保留范围"
+                    } else {
+                        "无记录"
+                    },
                 );
             }
+        }
+        let comparison = rows(&self.at(self.day())["entries"])
+            .iter()
+            .find(|e| e["provider"] == id.as_str())
+            .map(|e| text(&e["comparison"]["caption"]))
+            .unwrap_or_default();
+        if combined {
+            c.caption(
+                rect(36., 338., 395., 22.),
+                "当日合计消耗可超过 100%，剩余只看最后一次采样。",
+            );
+        } else if !comparison.is_empty() {
+            c.text(
+                rect(36., 338., 395., 22.),
+                format!("{}　{}", date_label(self.day()), comparison),
+                Medium,
+                12.,
+                t.accent,
+                Left,
+            );
+        } else {
+            c.caption(
+                rect(36., 338., 395., 22.),
+                "跨日充值、重置和切换账户都会影响余额。",
+            );
         }
         c
     }
@@ -1042,6 +1013,47 @@ impl Ledger {
 mod tests {
     use super::*;
     #[test]
+    fn selected_day_announces_its_relation_and_preserves_navigation() {
+        let today = range().1;
+        let mut book = Ledger::default();
+        let has = |s: &Scene, text: &str| {
+            s.paint
+                .iter()
+                .any(|p| matches!(p,Paint::Text(_,v,..) if v==text))
+        };
+        for (ago, label) in [(0, "今天"), (1, "昨天"), (2, "前天"), (3, "")] {
+            let day = today - Duration::days(ago);
+            book.choose(&Action::ShowDay(day.to_string()));
+            for (w, h) in [MIN, SIZE, (1160., 812.)] {
+                for style in Style::ALL {
+                    for dark in [false, true] {
+                        let s = book.scene(Theme::new(style, dark), w, h);
+                        let target =
+                            |a: &Action| s.targets.iter().find(|b| b.action == *a).unwrap();
+                        let cell = target(&Action::ShowDay(day.to_string()));
+                        assert!(cell.label.contains("已选"));
+                        if !label.is_empty() {
+                            assert!(cell.label.contains(label), "missing relative day {label}");
+                            assert!(has(&s, label));
+                        }
+                        assert!(has(&s, &date_label(day)));
+                        assert!(has(&s, "前一天") && has(&s, "后一天"));
+                        assert_eq!(target(&Action::ShiftDay(1)).enabled, ago != 0);
+                        assert_eq!(
+                            s.targets
+                                .iter()
+                                .any(|b| b.action == Action::Today && b.enabled),
+                            ago != 0
+                        );
+                        assert_eq!(has(&s, "回到今天"), ago != 0);
+                        assert!(s.paint.iter().any(|p|matches!(p,Paint::Frame(r,_,_,width) if *r==cell.rect && *width>=2.5)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn multiple_accounts_show_both_scopes_in_place_and_in_daily_details() {
         let mut book = Ledger {
             detail: "codex".into(),
@@ -1049,7 +1061,7 @@ mod tests {
         };
         let d = book.day().to_string();
         book.days[&d] = serde_json::json!({"entries":[{"provider":"codex","accountScope":"多账户 · 本周",
-          "consumedNumber":"70","consumedUnit":"个百分点","displayConsumed":"70 个百分点",
+          "consumedNumber":"70%","consumedUnit":"","displayConsumed":"70%",
           "remainingNumber":"75%","displayRemaining":"75%"}]});
         for style in Style::ALL {
             for (w, h) in [MIN, SIZE] {
@@ -1067,7 +1079,15 @@ mod tests {
                     .targets
                     .iter()
                     .any(|p| p.hint.contains("多账户") && p.hint.contains("最后")));
+                assert!(s
+                    .paint
+                    .iter()
+                    .any(|p| matches!(p,Paint::Text(_,v,..) if v=="70%")));
                 let det = book.details(t);
+                assert!(det
+                    .paint
+                    .iter()
+                    .any(|p| matches!(p,Paint::Text(_,v,..) if v=="70%")));
                 assert!(det.paint.iter().any(
                     |p| matches!(p,Paint::Text(_,s,..) if s.contains("合计") && s.contains("最后"))
                 ));
@@ -1112,42 +1132,67 @@ mod tests {
             .any(|p| matches!(p,Paint::Text(_,s,..) if s=="未分类"||s=="-5")));
     }
     #[test]
-    fn calendar_separates_tokens_balance_and_zero_at_both_sizes() {
-        let mut book = Ledger {
-            distinguish: true,
-            ..Default::default()
-        };
-        let d = book.day().to_string();
+    fn calendar_draws_one_five_step_key_and_no_date_tooltips() {
+        let mut book = Ledger::default();
+        let today = book.day();
+        for n in 0..=5 {
+            let key = (today - Duration::days(n)).to_string();
+            book.days[&key] = serde_json::json!({
+                "intensity": n, "remainingOnly": n == 0,
+                "local":{"tokens":n * 100},
+            });
+        }
         for (w, h) in [MIN, SIZE] {
             for style in Style::ALL {
                 for dark in [false, true] {
                     let t = Theme::new(style, dark);
-                    for (level, balance) in [
-                        (0, false),
-                        (0, true),
-                        (1, false),
-                        (3, false),
-                        (4, false),
-                        (5, false),
-                    ] {
-                        for n in [-1, 0, 1] {
-                            book.days[&d] = serde_json::json!({"level":level,"remainingOnly":balance,"local":{"tokens":n}});
-                            let s = book.scene(t, w, h);
-                            let cell = s
-                                .targets
-                                .iter()
-                                .find(|b| b.action == Action::ShowDay(d.clone()))
-                                .unwrap()
-                                .rect;
-                            let amount = s
-                                .paint
-                                .iter()
-                                .any(|p| matches!(p, Paint::Box(r,_,_) if *r==cell));
-                            let outline = s.paint.iter().any(|p| matches!(p, Paint::Frame(r,_,_,sw) if *sw<2. && cell.encloses(*r)));
-                            let local = s.paint.iter().any(|p| matches!(p, Paint::Box(r,_,_) if cell.encloses(*r) && r.h > r.w));
-                            assert_eq!(amount, level > 0);
-                            assert_eq!(outline, balance);
-                            assert_eq!(local, n > 0);
+                    let s = book.scene(t, w, h);
+                    let dates: Vec<_> = s
+                        .targets
+                        .iter()
+                        .filter(|b| matches!(b.action, Action::ShowDay(_)))
+                        .collect();
+                    assert!(dates.len() >= 28 + 7);
+                    assert!(s
+                        .targets
+                        .iter()
+                        .filter(|b| matches!(
+                            b.action,
+                            Action::ShiftMonth(_) | Action::ShiftDay(_) | Action::Today
+                        ))
+                        .all(|b| b.hint.is_empty()));
+                    assert!(dates
+                        .iter()
+                        .all(|b| b.hint.is_empty() && !b.label.is_empty()));
+                    assert!(!s.targets.iter().any(|b| b.label == "消耗分级说明"));
+                    assert!(!s.paint.iter().any(|p| matches!(p,
+                        Paint::Text(_,v,..) if v == "无比例" || v == "0%")));
+                    let legend = s
+                        .paint
+                        .iter()
+                        .filter_map(|p| match p {
+                            Paint::Box(r, color, _) if r.w == 16. && r.h == 14. => Some(*color),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(legend, t.heat);
+                    for n in 0..=5 {
+                        let key = (today - Duration::days(n)).to_string();
+                        let Some(cell) = dates.iter().find(|b| b.label.starts_with(&key)) else {
+                            continue;
+                        };
+                        let fill = s
+                            .paint
+                            .iter()
+                            .filter_map(|p| match p {
+                                Paint::Box(r, color, _) if cell.rect.encloses(*r) => Some(*color),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        if n == 0 {
+                            assert!(fill.is_empty());
+                        } else {
+                            assert_eq!(fill, [t.heat[n as usize - 1]]);
                         }
                     }
                 }
@@ -1179,6 +1224,26 @@ mod tests {
         let first = book.scene(t, SIZE.0, SIZE.1);
         assert_eq!(first.page_after(-1), None);
         assert_eq!(first.page_after(1), Some(1));
+    }
+
+    #[test]
+    fn month_round_trip_keeps_the_selected_date() {
+        let (lo, today) = range();
+        for offset in 0..today.day() {
+            let original = today - Duration::days(i64::from(offset));
+            let mut book = Ledger::default();
+            book.choose(&Action::ShowDay(original.to_string()));
+            assert!(book.choose(&Action::ShiftMonth(-1)));
+            assert_eq!(
+                book.day(),
+                original
+                    .checked_sub_months(chrono::Months::new(1))
+                    .unwrap()
+                    .max(lo)
+            );
+            assert!(book.choose(&Action::ShiftMonth(1)));
+            assert_eq!(book.day(), original);
+        }
     }
 
     #[test]
